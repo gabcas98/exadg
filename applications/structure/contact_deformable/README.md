@@ -648,3 +648,27 @@ solution (shear modulus (1 - gamma) mu, same bulk modulus), both within the disc
 the paper (tau = 60 s, collapse in 180 s) and gamma = 0.1 ... 0.3, the contact pressure decreases by
 at most 7 %, but the buckling pressure decreases as well and the contact area does not change:
 viscoelasticity does not explain the difference at the first contact.
+
+### Digitized Fig. 4 of Bertram and strains in the hinges
+
+`digitize_bertram_fig4.py` extracts all curves of Fig. 4a/b (axes calibrated with the detected
+tick marks); figure `doc/structure_contact/bertram_fig4_overlay.pdf`. The FE model reproduces the
+prebuckling branch and the knee. The measured curves show a large hysteresis (collapse and
+recovery branches 0.5-0.9 P_K apart); along the collapse branch (-p_TM / P_K):
+
+| A/A_0 | thinner: experiment | thinner: FE (L = 5) | thicker: experiment | thicker: FE |
+|---|---|---|---|---|
+| 0.8 | 3.09 | 2.96 | 2.67 | 2.88 |
+| 0.6 | 3.16 | 3.28 | 2.73 | 3.08 |
+| 0.4 | 3.23 | 3.56 | 2.75 | 3.24 |
+| 0.25 | 3.27 | 3.80 | 2.76 | 3.36 |
+
+The experiment has an almost neutral plateau from the knee to the contact; the plane-strain model
+follows it for the thinner tube down to A/A_0 ~ 0.65 and then stiffens. Principal stretches
+(`bertram_strains.py`, L = 4): the maximum compression is at the inner surface of the side hinges
+(angle 0); minimum stretch 0.82 / 0.73 / 0.69 at A/A_0 = 0.71 / 0.40 / 0.20 (thinner), 0.88 / 0.73 /
+0.62 at A/A_0 = 0.87 / 0.59 / 0.17 (thicker), maximum stretch 1.29 / 1.34. The deviation develops
+while the hinges reach 20-40 % compressive strain, close to the creasing threshold of the
+neo-Hookean material (stretch ~0.65) for the thicker tube: the constitutive behaviour of the
+silicone at large strains is a plausible cause; three-dimensional effects (collapse that starts
+at the mid-point and propagates along the tube) are the other one.
