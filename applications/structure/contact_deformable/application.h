@@ -481,6 +481,14 @@ public:
                         "StVenantKirchhoff or IncompressibleNeoHookean (compressible neo-Hookean, "
                         "shear and bulk modulus from E and nu).");
       prm.add_parameter("YoungsModulus", youngs_modulus, "Young's modulus.");
+      prm.add_parameter("ViscousFraction",
+                        viscous_fraction,
+                        "Neo-Hookean: relaxing fraction gamma of the shear modulus (Maxwell element, "
+                        "long-term shear modulus (1 - gamma) mu).");
+      prm.add_parameter("RelaxationTime", relaxation_time, "Neo-Hookean: relaxation time tau.");
+      prm.add_parameter("LoadDuration",
+                        load_duration,
+                        "Physical duration of the quasi-static load path (load factor 0 -> 1).");
       prm.add_parameter("PoissonsRatio", poissons_ratio, "Poisson's ratio.");
       prm.add_parameter("PenaltyParameter", penalty_parameter, "Penalty parameter epsilon.");
       prm.add_parameter("ContactRadius", contact_radius, "Detection radius r_c.");
@@ -980,12 +988,14 @@ private:
       // kappa = E / (3 (1 - 2 nu)) (penalty on J = 1 with finite bulk modulus, compressible)
       double const shear_modulus = youngs_modulus / (2.0 * (1.0 + poissons_ratio));
       double const bulk_modulus  = youngs_modulus / (3.0 * (1.0 - 2.0 * poissons_ratio));
-      this->material_descriptor->insert(
-        Pair(0,
-             new IncompressibleNeoHookeanData<dim>(MaterialType::IncompressibleNeoHookean,
-                                                   shear_modulus,
-                                                   bulk_modulus,
-                                                   Type2D::PlaneStrain)));
+      auto data = new IncompressibleNeoHookeanData<dim>(MaterialType::IncompressibleNeoHookean,
+                                                        shear_modulus,
+                                                        bulk_modulus,
+                                                        Type2D::PlaneStrain);
+      data->viscous_fraction = viscous_fraction;
+      // relaxation time in units of the load factor
+      data->relaxation_time = relaxation_time / load_duration;
+      this->material_descriptor->insert(Pair(0, data));
       return;
     }
 
@@ -1084,6 +1094,9 @@ private:
   MaterialType material       = MaterialType::StVenantKirchhoff;
   double       youngs_modulus = 1.0;
   double       poissons_ratio = 0.3;
+  double       viscous_fraction = 0.0;
+  double       relaxation_time  = 1.0;
+  double       load_duration    = 1.0;
 
   double                penalty_parameter           = 1000.0;
   double                contact_radius              = 0.05;

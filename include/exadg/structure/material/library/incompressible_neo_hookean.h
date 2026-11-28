@@ -58,6 +58,14 @@ struct IncompressibleNeoHookeanData : public MaterialData
 
   double bulk_modulus;
   Type2D type_two_dim;
+
+  // finite-strain viscoelasticity (Simo 1987, Holzapfel 2000, Sec. 6.10): one Maxwell element on the
+  // isochoric part, S = S_vol + (1 - viscous_fraction) S_iso + Q with
+  // dQ/dt + Q / relaxation_time = viscous_fraction dS_iso/dt, i.e. the instantaneous shear modulus
+  // is shear_modulus, the long-term one (1 - viscous_fraction) shear_modulus. The relaxation time
+  // is given in units of the time of the operator (the load factor for quasi-static problems).
+  double viscous_fraction = 0.0;
+  double relaxation_time  = 0.0;
 };
 
 template<int dim, typename Number>
@@ -117,7 +125,34 @@ public:
                                                         unsigned int const cell,
                                                         unsigned int const q) const final;
 
+  bool
+  has_history() const final;
+
+  void
+  set_time_increment(double const time_increment) const final;
+
+  void
+  update_history(tensor const &     gradient_displacement,
+                 unsigned int const cell,
+                 unsigned int const q) const final;
+
 private:
+  // isochoric stress of the full shear modulus and volumetric stress
+  void
+  stress_parts(tensor const &     gradient_displacement,
+               unsigned int const cell,
+               unsigned int const q,
+               symmetric_tensor & S_vol,
+               symmetric_tensor & S_iso) const;
+
+  // viscoelasticity: xi = exp(-dt / (2 tau)) of the current step, internal variables Q_n and the
+  // isochoric stress S_iso,n of the last converged state per quadrature point (empty for the
+  // operators of the multigrid levels: there, the history term is neglected)
+  bool                                  viscous;
+  unsigned int                          n_q_points;
+  mutable double                        xi = 1.0;
+  mutable std::vector<symmetric_tensor> Q_history, S_iso_history;
+
   /*
    * Store factors involving (potentially variable) shear modulus.
    */

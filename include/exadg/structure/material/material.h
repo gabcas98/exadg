@@ -69,6 +69,33 @@ public:
                                                         tensor const &     deformation_gradient,
                                                         unsigned int const cell,
                                                         unsigned int const q) const = 0;
+
+  /*
+   * Materials with internal variables (viscoelasticity): time increment of the current step with
+   * respect to the last converged state, and update of the internal variables with the converged
+   * displacement gradient of the step (called once per quadrature point after convergence).
+   */
+  virtual bool
+  has_history() const
+  {
+    return false;
+  }
+
+  virtual void
+  set_time_increment(double const time_increment) const
+  {
+    (void)time_increment;
+  }
+
+  virtual void
+  update_history(tensor const &     gradient_displacement,
+                 unsigned int const cell,
+                 unsigned int const q) const
+  {
+    (void)gradient_displacement;
+    (void)cell;
+    (void)q;
+  }
 };
 
 } // namespace Structure

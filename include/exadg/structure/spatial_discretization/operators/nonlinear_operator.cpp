@@ -311,6 +311,28 @@ void
 NonLinearOperator<dim, Number>::set_previous_solution(VectorType const & displacement,
                                                       double const       time) const
 {
+  // viscoelasticity: internal variables of the converged state (time increment of the step)
+  if(this->material_handler.has_history())
+  {
+    VectorType src;
+    this->matrix_free->initialize_dof_vector(src, this->operator_data.dof_index_inhomogeneous);
+    src.copy_locally_owned_data_from(displacement);
+    src.update_ghost_values();
+    IntegratorCell integrator(*this->matrix_free,
+                              this->operator_data.dof_index_inhomogeneous,
+                              this->operator_data.quad_index);
+    for(unsigned int cell = 0; cell < this->matrix_free->n_cell_batches(); ++cell)
+    {
+      integrator.reinit(cell);
+      this->material_handler.reinit(*this->matrix_free, cell);
+      auto const material = this->material_handler.get_material();
+      material->set_time_increment(time - time_previous);
+      integrator.gather_evaluate(src, dealii::EvaluationFlags::gradients);
+      for(unsigned int q = 0; q < integrator.n_q_points; ++q)
+        material->update_history(integrator.get_gradient(q), cell, q);
+    }
+  }
+
   if(not friction_active)
     time_previous = time;
 
@@ -789,6 +811,8 @@ NonLinearOperator<dim, Number>::reinit_cell_nonlinear(IntegratorCell &   integra
   integrator.reinit(cell);
 
   this->material_handler.reinit(*this->matrix_free, cell);
+  // viscoelasticity: time increment with respect to the last converged state
+  this->material_handler.get_material()->set_time_increment(this->time - time_previous);
 }
 
 template<int dim, typename Number>
@@ -1066,6 +1090,7 @@ NonLinearOperator<dim, Number>::reinit_cell_derived(IntegratorCell &   integrato
                                                     unsigned int const cell) const
 {
   Base::reinit_cell_derived(integrator, cell);
+  this->material_handler.get_material()->set_time_increment(this->time - time_previous);
 
   integrator_lin->reinit(cell);
 

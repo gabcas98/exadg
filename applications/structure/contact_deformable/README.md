@@ -610,3 +610,41 @@ costs more than the assembled matrix of the AMG. The ML smoother `Chebyshev` ins
 ILU (`AMGSmoother`) gave 201 s instead of 218 s with 8 processes (fixed increment). With 8
 processes the remaining contact overhead is the synchronization of the ghost exchange and the
 load imbalance of the search (slave points only on the processes owning the inner surface).
+
+## Experiment: silicone tubes of Bertram (1987), elastic and viscoelastic (measured 2026-11-28)
+
+C. D. Bertram, J. Biomech. 20 (1987) 863-876, Table 1: long silicone tubes (about 230 mm), tube
+mid-point, axial load T+0; P = -p_TM / P_K, P_K = D / R^3 (R logarithmic mean radius), areas
+normalized by the area at zero transmural pressure. Model: PressurizedRing half ring with the
+measured mean diameters (thinner: a/b = 0.7377, h/R = 0.304; thicker: a/b = 0.6684, h/R = 0.403),
+the measured ovality as imperfection (delta = 0.019), nu = 0.423, plane strain, neo-Hookean,
+self-contact with the augmented Lagrangian method; buckling point by the construction of the
+paper (intersection of the straight segments on either side of the knee).
+
+| tube | | A_b | P_b | A_c | P_c |
+|---|---|---|---|---|---|
+| thinner | experiment | 0.94 | 3.01 | 0.173 | 3.32 |
+| | FE elastic, L = 5 | 0.941 | 2.79 | 0.206 | 3.88 |
+| | FE viscoelastic, gamma = 0.3, L = 4 | 0.936 | 2.72 | 0.207 | 3.62 |
+| thicker | experiment | 0.90 | 2.73 | 0.160 | 2.76 |
+| | FE elastic, L = 5 | 0.891 | 2.85 | 0.175 | 3.43 |
+| | FE viscoelastic, gamma = 0.3, L = 4 | 0.882 | 2.79 | 0.175 | 3.35 |
+
+The buckling point is reproduced (area within 1 %, pressure within 4-7 %, the axial load T+0 ... T+4
+changes the measured P_b by 6-11 %); the first opposite-wall contact needs 17-24 % more pressure in
+the elastic model, at a larger area. Figure: doc/structure_contact/bertram_comparison.pdf
+(bertram_comparison.py).
+
+Viscoelastic neo-Hookean (`IncompressibleNeoHookeanData::viscous_fraction`, `relaxation_time`;
+application `ViscousFraction`, `RelaxationTime`, `LoadDuration`): one Maxwell element on the
+isochoric part (Simo 1987, Holzapfel 2000), S = S_vol + (1 - gamma) S_iso + Q,
+Q_{n+1} = xi (xi Q_n - gamma S_iso,n) + gamma xi S_iso,{n+1}, xi = exp(-dt / (2 tau)), tangent of
+the isochoric part scaled by 1 - gamma + gamma xi; internal variables per quadrature point,
+updated after each converged load step (`Material::update_history()` called from
+`NonLinearOperator::set_previous_solution()`), no history on the multigrid levels. Checks (thick
+cylinder, gamma = 0.3): fast loading = instantaneous Lame solution, slow loading = relaxed Lame
+solution (shear modulus (1 - gamma) mu, same bulk modulus), both within the discretization error
+0.1 %; second-order convergence in the load increment for T = tau. With the creep time constant of
+the paper (tau = 60 s, collapse in 180 s) and gamma = 0.1 ... 0.3, the contact pressure decreases by
+at most 7 %, but the buckling pressure decreases as well and the contact area does not change:
+viscoelasticity does not explain the difference at the first contact.

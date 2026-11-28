@@ -136,6 +136,16 @@ public:
     material = material_map[mid];
   }
 
+  // some material has internal variables (viscoelasticity)
+  bool
+  has_history() const
+  {
+    for(auto const & material : material_map)
+      if(material.second->has_history())
+        return true;
+    return false;
+  }
+
   std::shared_ptr<Material<dim, Number>>
   get_material() const
   {
