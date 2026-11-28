@@ -32,7 +32,7 @@
 
 // ExaDG
 #include <exadg/structure/spatial_discretization/operators/boundary_conditions.h>
-#include <exadg/structure/spatial_discretization/operators/deformable_contact.h>
+#include <exadg/structure/spatial_discretization/operators/deformable_contact_facets.h>
 #include <exadg/structure/spatial_discretization/operators/elasticity_operator_base.h>
 
 namespace ExaDG
@@ -170,9 +170,9 @@ public:
    * set_solution_linearization(), and the contact part of the Jacobian is added in vmult().
    */
   void
-  set_deformable_contact(std::shared_ptr<DeformableContact<dim, Number> const> contact);
+  set_deformable_contact(std::shared_ptr<DeformableContactBase<dim, Number> const> contact);
 
-  std::shared_ptr<DeformableContact<dim, Number> const>
+  std::shared_ptr<DeformableContactBase<dim, Number> const>
   get_deformable_contact() const;
 
   /*
@@ -530,7 +530,7 @@ private:
   mutable std::shared_ptr<IntegratorFace> integrator_previous_face;
 
   // contact between deformable surfaces
-  std::shared_ptr<DeformableContact<dim, Number> const> deformable_contact;
+  std::shared_ptr<DeformableContactBase<dim, Number> const> deformable_contact;
 
   // sparsity pattern of the AMG matrix: elasticity operator plus the contact couplings seen so far
   // (see calculate_system_matrix())

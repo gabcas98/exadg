@@ -347,6 +347,7 @@ Operator<dim, Number>::setup_operators()
       contact_data.log_linearization       = param.deformable_contact_log;
       contact_data.preconditioner_coupling = param.deformable_contact_preconditioner_coupling;
       contact_data.smooth_normals          = param.deformable_contact_smooth_normals;
+      contact_data.facets                  = param.deformable_contact_facets;
       contact_data.on_multigrid_levels     = param.deformable_contact_on_multigrid_levels;
       contact_data.augmented_lagrangian    = param.deformable_contact_augmented_lagrangian;
       contact_data.uzawa_gap_tolerance     = param.deformable_contact_uzawa_gap_tolerance;
@@ -377,7 +378,7 @@ Operator<dim, Number>::setup_operators()
       for(unsigned int const i : matrix_free->get_constrained_dofs(get_dof_index()))
         constrained_dofs.push_back(vector.get_partitioner()->local_to_global(i));
 
-      auto contact = std::make_shared<DeformableContact<dim, Number>>();
+      auto contact = create_deformable_contact<dim, Number>(contact_data);
       contact->setup(dof_handler, constrained_dofs, contact_data);
       elasticity_operator_nonlinear.set_deformable_contact(contact);
     }
@@ -1187,7 +1188,7 @@ Operator<dim, Number>::apply_elasticity_operator(VectorType & dst, VectorType co
 }
 
 template<int dim, typename Number>
-std::shared_ptr<DeformableContact<dim, Number> const>
+std::shared_ptr<DeformableContactBase<dim, Number> const>
 Operator<dim, Number>::get_deformable_contact() const
 {
   if(not param.large_deformation)

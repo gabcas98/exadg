@@ -672,3 +672,47 @@ while the hinges reach 20-40 % compressive strain, close to the creasing thresho
 neo-Hookean material (stretch ~0.65) for the thicker tube: the constitutive behaviour of the
 silicone at large strains is a plausible cause; three-dimensional effects (collapse that starts
 at the mid-point and propagates along the tube) are the other one.
+
+## Deformable contact in 3d: facet formulation (measured 2026-11-29)
+
+`DeformableContactFacets` (2d and 3d): master surface = faces of the FE_Q(1) mesh in the deformed
+configuration (segments / bilinear quadrilaterals), slave points = Gauss points of the slave faces,
+closest-point projection by Newton's method in double precision followed by two Newton steps in
+forward second-order automatic differentiation (exact gradient and Hessian of the gap with respect
+to the slave point and the master vertices), penalty and augmented Lagrangian, Verlet list with a
+uniform bin grid, MPI (replicated surface, ghosted contact DoFs) and multigrid levels as in 2d.
+Not available: Nitsche's method, smoothed normals. `DeformableContactBase` is the common interface
+of the operators; `create_deformable_contact()` selects the facet class in 3d or with
+`ContactFacets` (2d).
+
+Checks:
+- 2d, facets against the segment formulation of DeformableContact (smoothed normals off): two
+  blocks (Verlet, exhaustive, augmented Lagrangian), slotted block self-contact, crushed ring,
+  pressurized ring: identical contact quantities in all printed digits, identical numbers of
+  Newton and linear iterations.
+- 3d slab of the tube (u_z = 0 on both ends, plane strain) against the 2d ring with the same
+  section mesh (thinner Bertram tube, L = 2): identical load steps, crown displacement within
+  2e-8 over the whole path, lumen area in 8 digits, same maximum contact pressure, contact area
+  = 2d area x slab thickness. Test `tests/tube_3d_self_contact.json`.
+
+3d tube (`PressurizedRing` with Dim = 3: half cross-section extruded along z, mid-plane symmetry
+u_z = 0 at z = 0, end z = TubeLength clamped (`TubeEnd = Clamped`) or sliding): AMG with the ML
+smoother `Chebyshev` (3 sweeps) instead of the block ILU: 6649 instead of 168150 linear
+iterations up to P = 1.45 (the ILU run stalled with 9810 iterations per Newton step).
+
+Bertram tubes in 3d (half length 115 mm, clamped ends, L = 2, 4 processes each) against 2d with the
+same section mesh, -p_TM / P_K:
+
+| tube | model | A_b | P_b | A_c | P_c | P at A/A_0 = 0.8 / 0.6 / 0.4 / 0.25 |
+|---|---|---|---|---|---|---|
+| thinner | experiment | 0.940 | 3.01 | 0.173 | 3.32 | 3.09 / 3.16 / 3.23 / 3.27 |
+| | 2d | 0.936 | 3.07 | 0.210 | 4.30 | 3.28 / 3.61 / 3.93 / 4.20 |
+| | 3d | 0.936 | 3.07 | 0.210 | 4.27 | 3.27 / 3.60 / 3.92 / 4.19 |
+| thicker | experiment | 0.900 | 2.73 | 0.160 | 2.76 | 2.67 / 2.73 / 2.75 / 2.76 |
+| | 2d | 0.880 | 3.20 | 0.186 | 3.92 | 3.21 / 3.49 / 3.69 / 3.84 |
+| | 3d | 0.879 | 3.19 | 0.185 | 3.90 | 3.21 / 3.48 / 3.68 / 3.83 |
+
+The mid-section of the long tube behaves like the plane-strain ring (differences below 1 %); the
+monotonically rising section response does not localize, so three-dimensional effects do not
+explain the plateau of the experiment (L = 2 is coarse: in 2d P_c drops from 4.30 to 3.88 at
+L = 5, the comparison 3d / 2d is on the same mesh).

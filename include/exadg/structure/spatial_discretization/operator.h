@@ -352,7 +352,7 @@ public:
 
   // contact between deformable surfaces (nullptr if BoundaryDescriptor::deformable_contact_pairs
   // is empty)
-  std::shared_ptr<DeformableContact<dim, Number> const>
+  std::shared_ptr<DeformableContactBase<dim, Number> const>
   get_deformable_contact() const;
 
   // calls and wall times of the nonlinear operator and the deformable contact

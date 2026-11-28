@@ -162,6 +162,14 @@ private:
 };
 
 // CrushedRing: half ring with self-contact or quarter ring with contact on the symmetry plane
+// 3d tube: end z = TubeLength clamped (u = 0) or sliding (u_z = 0, plane strain with the
+// mid-plane symmetry)
+enum class TubeEnd
+{
+  Clamped,
+  Sliding
+};
+
 enum class RingModel
 {
   Half,
@@ -268,6 +276,17 @@ public:
   }
 };
 
+// point (x, y) in 2d, (x, y, 0) in 3d
+template<int dim>
+dealii::Point<dim>
+point_xy(double const x, double const y)
+{
+  dealii::Point<dim> p;
+  p[0] = x;
+  p[1] = y;
+  return p;
+}
+
 /*
  * PressurizedRing: in addition, the load factor, the pressure and the displacements of given
  * vertices of the reference configuration after every postprocessing (serial).
@@ -341,6 +360,9 @@ public:
             for(unsigned int const v : cell->face(f)->vertex_indices())
             {
               dealii::Point<dim> const X = cell->face(f)->vertex(v);
+              // 3d: cross-section z = 0 (mid-plane of the tube)
+              if(dim == 3 and std::abs(X[dim - 1]) > 1e-10)
+                continue;
               local.insert(local.end(),
                            {std::atan2(X[1], X[0]),
                             X[0],
@@ -361,7 +383,7 @@ public:
     inner_dofs.clear();
     for(auto const & entry : sorted)
     {
-      inner_X.emplace_back(entry[1], entry[2]);
+      inner_X.push_back(point_xy<dim>(entry[1], entry[2]));
       inner_dofs.push_back({{dealii::types::global_dof_index(entry[3]),
                              dealii::types::global_dof_index(entry[4])}});
     }
@@ -390,7 +412,7 @@ public:
       for(unsigned int d = 0; d < dim; ++d)
         values.push_back(solution.in_local_range(dofs[d]) ? double(solution(dofs[d])) : 0.0);
     for(auto const & dofs : inner_dofs)
-      for(unsigned int d = 0; d < dim; ++d)
+      for(unsigned int d = 0; d < 2; ++d)
         values.push_back(solution.in_local_range(dofs[d]) ? double(solution(dofs[d])) : 0.0);
     {
       int const ierr =
@@ -408,8 +430,8 @@ public:
     {
       dealii::Point<dim> x;
       if(i < inner_X.size())
-        for(unsigned int d = 0; d < dim; ++d)
-          x[d] = inner_X[i][d] + values[offset + i * dim + d];
+        for(unsigned int d = 0; d < 2; ++d)
+          x[d] = inner_X[i][d] + values[offset + i * 2 + d];
       area += 0.5 * (previous[0] * x[1] - x[0] * previous[1]);
       previous = x;
     }
@@ -462,6 +484,9 @@ public:
       prm.add_parameter("RingCells", ring_cells, "CrushedRing: coarse cells per quarter.");
       prm.add_parameter("Crush", crush, "CrushedRing: total approach of the plates.");
       prm.add_parameter("Pressure", pressure, "PressurizedRing: final external pressure.");
+      prm.add_parameter("TubeLength", tube_length, "3d tube: half length (z in [0, TubeLength]).");
+      prm.add_parameter("AxialCells", axial_cells, "3d tube: coarse cells along z.");
+      prm.add_parameter("TubeEnd", tube_end, "3d tube: Clamped or Sliding (u_z = 0) end.");
       prm.add_parameter("RingImperfection",
                         ring_imperfection,
                         "PressurizedRing: ellipticity of the initial shape.");
@@ -534,6 +559,9 @@ public:
       prm.add_parameter("ContactOnMultigridLevels",
                         contact_on_multigrid_levels,
                         "Multigrid: re-discretize the deformable contact on all levels.");
+      prm.add_parameter("ContactFacets",
+                        contact_facets,
+                        "Facet formulation of the deformable contact (always in 3d).");
       prm.add_parameter("SmoothNormals",
                         smooth_normals,
                         "Continuous master normal (averaged nodal normals).");
@@ -594,6 +622,7 @@ private:
     this->param.deformable_contact_preconditioner_coupling = preconditioner_coupling;
     this->param.deformable_contact_log                     = log_contact_state;
     this->param.deformable_contact_smooth_normals          = smooth_normals;
+    this->param.deformable_contact_facets                  = contact_facets;
     this->param.deformable_contact_method                  = deformable_contact_method;
     this->param.deformable_contact_augmented_lagrangian    = augmented_lagrangian;
     this->param.deformable_contact_uzawa_gap_tolerance     = uzawa_gap_tolerance;
@@ -660,7 +689,8 @@ private:
               std::shared_ptr<dealii::Mapping<dim>> &           mapping,
               std::shared_ptr<MultigridMappings<dim, Number>> & multigrid_mappings) final
   {
-    AssertThrow(dim == 2, dealii::ExcMessage("The deformable contact is implemented in 2d."));
+    AssertThrow(dim == 2 or setup == Setup::PressurizedRing,
+                dealii::ExcMessage("3d: only the setup PressurizedRing (tube)."));
 
     auto const lambda_create_triangulation =
       [&](dealii::Triangulation<dim, dim> &                        tria,
@@ -671,7 +701,59 @@ private:
         (void)periodic_face_pairs;
         (void)vector_local_refinements;
 
-        if(setup == Setup::CrushedRing or setup == Setup::PressurizedRing)
+        if constexpr(dim == 3)
+        {
+          // tube: half (or quarter) cross-section extruded along z in [0, TubeLength]
+          dealii::Triangulation<2> section;
+          if(ring_model == RingModel::Half)
+            dealii::GridGenerator::half_hyper_shell(
+              section, dealii::Point<2>(), ring_inner_radius, 1.0, 2 * ring_cells);
+          else
+            dealii::GridGenerator::quarter_hyper_shell(
+              section, dealii::Point<2>(), ring_inner_radius, 1.0, ring_cells);
+          dealii::GridGenerator::extrude_triangulation(section, axial_cells + 1, tube_length, tria);
+          tria.set_all_manifold_ids(0);
+          tria.set_manifold(0, dealii::CylindricalManifold<3>(2));
+
+          /*
+           * boundary ids: 4 x = 0, 7 y = 0 (Quarter), 9 z = 0 (mid-plane), 10 z = TubeLength
+           * (end), 5 / 6 outer surface y > 0 / y < 0, 20 / 21 inner surface (Half / Quarter)
+           */
+          for(auto cell : tria.cell_iterators())
+            for(auto const & f : cell->face_indices())
+            {
+              if(not cell->at_boundary(f))
+                continue;
+              dealii::Point<dim> const   c  = cell->face(f)->center();
+              dealii::types::boundary_id id = 0;
+              if(std::abs(c[2]) < 1e-10)
+                id = 9;
+              else if(std::abs(c[2] - tube_length) < 1e-10)
+                id = 10;
+              else if(std::abs(c[0]) < 1e-10)
+                id = 4;
+              else if(ring_model == RingModel::Quarter and std::abs(c[1]) < 1e-10)
+                id = 7;
+              else if(std::hypot(c[0], c[1]) > 0.5 * (ring_inner_radius + 1.0))
+                id = (c[1] > 0.0) ? 5 : 6;
+              else
+                id = (ring_model == RingModel::Half) ? 20 : 21;
+              cell->face(f)->set_boundary_id(id);
+            }
+          if(global_refinements > 0)
+            tria.refine_global(global_refinements);
+          double const delta = ring_imperfection;
+          dealii::GridTools::transform(
+            [delta](dealii::Point<dim> const & x) {
+              dealii::Point<dim> y = x;
+              y[0] *= (1.0 + delta);
+              y[1] *= (1.0 - delta);
+              return y;
+            },
+            tria);
+          return;
+        }
+        else if(setup == Setup::CrushedRing or setup == Setup::PressurizedRing)
         {
           dealii::Point<dim> const center;
           if(ring_model == RingModel::Half)
@@ -716,7 +798,7 @@ private:
             double const delta = ring_imperfection;
             dealii::GridTools::transform(
               [delta](dealii::Point<dim> const & x) {
-                return dealii::Point<dim>(x[0] * (1.0 + delta), x[1] * (1.0 - delta));
+                return point_xy<dim>(x[0] * (1.0 + delta), x[1] * (1.0 - delta));
               },
               tria);
           }
@@ -851,6 +933,22 @@ private:
         pair(4, new dealii::Functions::ZeroFunction<dim>(dim)));
       bc.dirichlet_bc_component_mask.insert(pair_mask(4, mask_x));
 
+      // 3d tube: mid-plane z = 0 (symmetry u_z = 0), end z = TubeLength (clamped or u_z = 0)
+      if(dim == 3)
+      {
+        dealii::ComponentMask mask_z(dim, false);
+        mask_z.set(dim - 1, true);
+        bc.dirichlet_bc.insert(pair(9, new dealii::Functions::ZeroFunction<dim>(dim)));
+        bc.dirichlet_bc_initial_acceleration.insert(
+          pair(9, new dealii::Functions::ZeroFunction<dim>(dim)));
+        bc.dirichlet_bc_component_mask.insert(pair_mask(9, mask_z));
+        bc.dirichlet_bc.insert(pair(10, new dealii::Functions::ZeroFunction<dim>(dim)));
+        bc.dirichlet_bc_initial_acceleration.insert(
+          pair(10, new dealii::Functions::ZeroFunction<dim>(dim)));
+        bc.dirichlet_bc_component_mask.insert(
+          pair_mask(10, tube_end == TubeEnd::Clamped ? dealii::ComponentMask(dim, true) : mask_z));
+      }
+
       // outer surface: follower pressure
       for(dealii::types::boundary_id const id : {5, 6})
       {
@@ -863,8 +961,9 @@ private:
       if(ring_model == RingModel::Half)
       {
         // u_y = 0 at the inner side point (zero by symmetry): suppresses the rigid translation
-        bc.point_constraints.push_back(
-          {dealii::Point<dim>(ring_inner_radius * (1.0 + ring_imperfection), 0.0), mask_y});
+        if(dim == 2 or tube_end != TubeEnd::Clamped)
+          bc.point_constraints.push_back(
+            {point_xy<dim>(ring_inner_radius * (1.0 + ring_imperfection), 0.0), mask_y});
         bc.neumann_bc.insert(pair(20, new dealii::Functions::ZeroFunction<dim>(dim)));
         bc.deformable_contact_pairs.push_back({20, 20});
       }
@@ -1036,9 +1135,9 @@ private:
       // outer side point
       double const                    delta = ring_imperfection;
       std::vector<dealii::Point<dim>> points = {
-        dealii::Point<dim>(0.0, ring_inner_radius * (1.0 - delta)),
-        dealii::Point<dim>(0.0, 1.0 - delta),
-        dealii::Point<dim>(1.0 + delta, 0.0)};
+        point_xy<dim>(0.0, ring_inner_radius * (1.0 - delta)),
+        point_xy<dim>(0.0, 1.0 - delta),
+        point_xy<dim>(1.0 + delta, 0.0)};
       return std::make_shared<RingPostProcessor<dim, Number>>(
         pp_data,
         this->mpi_comm,
@@ -1079,6 +1178,9 @@ private:
   double       crush             = 1.0;
   double       pressure          = 0.0;
   double       ring_imperfection = 0.0;
+  double       tube_length       = 1.0;
+  unsigned int axial_cells       = 4;
+  TubeEnd      tube_end          = TubeEnd::Clamped;
   SlotSurfaces slot_surfaces     = SlotSurfaces::SelfContact;
   double       slot_width        = 0.02;
   double       push              = 0.045;
@@ -1121,6 +1223,7 @@ private:
 
   double load_increment              = 0.05;
   bool   postprocess_every_load_step = false;
+  bool   contact_facets              = false;
   bool   adaptive_load_increment     = false;
   unsigned int newton_max_iterations = 50;
   double newton_abs_tol              = 1.e-8;

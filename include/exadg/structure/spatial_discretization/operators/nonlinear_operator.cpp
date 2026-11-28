@@ -558,13 +558,13 @@ NonLinearOperator<dim, Number>::calculate_inverse_diagonal(VectorType & inverse_
 template<int dim, typename Number>
 void
 NonLinearOperator<dim, Number>::set_deformable_contact(
-  std::shared_ptr<DeformableContact<dim, Number> const> contact)
+  std::shared_ptr<DeformableContactBase<dim, Number> const> contact)
 {
   deformable_contact = contact;
 }
 
 template<int dim, typename Number>
-std::shared_ptr<DeformableContact<dim, Number> const>
+std::shared_ptr<DeformableContactBase<dim, Number> const>
 NonLinearOperator<dim, Number>::get_deformable_contact() const
 {
   return deformable_contact;

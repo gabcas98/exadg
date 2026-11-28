@@ -198,6 +198,9 @@ struct DeformableContactData
 
   bool   smooth_normals  = false;
   double smoothing_angle = 1.0471975511965976; // pi / 3
+
+  // facet formulation (DeformableContactFacets) also in 2d (always used in 3d)
+  bool facets = false;
 };
 
 /*
@@ -298,8 +301,72 @@ struct DeformableContactQuantities
   double                 max_pressure = 0.0;
 };
 
+/*
+ * Interface of the contact between deformable surfaces used by the operators, the multigrid
+ * preconditioner and the postprocessor: DeformableContact (2d, segments, smoothed master surface,
+ * Nitsche's method) and DeformableContactFacets (2d and 3d, straight segments and bilinear
+ * quadrilateral faces), see create_deformable_contact().
+ */
 template<int dim, typename Number>
-class DeformableContact
+class DeformableContactBase
+{
+public:
+  typedef dealii::LinearAlgebra::distributed::Vector<Number> VectorType;
+
+  virtual ~DeformableContactBase() = default;
+
+  virtual void
+  setup(dealii::DoFHandler<dim> const &                      dof_handler,
+        std::vector<dealii::types::global_dof_index> const & constrained_dofs,
+        DeformableContactData const &                        data) = 0;
+
+  virtual void
+  evaluate_residual_add(VectorType & dst, VectorType const & u) const = 0;
+
+  virtual void
+  set_linearization(VectorType const & u) const = 0;
+
+  virtual void
+  apply_jacobian_add(VectorType & dst, VectorType const & v) const = 0;
+
+  virtual void
+  add_diagonal(VectorType & diagonal) const = 0;
+
+  virtual bool
+  pattern_contains_couplings() const = 0;
+
+  virtual void
+  add_couplings_to_pattern(dealii::DynamicSparsityPattern & dsp) const = 0;
+
+#ifdef DEAL_II_WITH_TRILINOS
+  virtual void
+  add_to_matrix(dealii::TrilinosWrappers::SparseMatrix & matrix) const = 0;
+#endif
+
+  virtual DeformableContactQuantities<dim>
+  compute_quantities(VectorType const & u) const = 0;
+
+  virtual bool
+  update_multipliers(VectorType const & u, double & max_penetration) const = 0;
+
+  virtual std::vector<double> const &
+  get_multipliers() const = 0;
+
+  virtual void
+  set_multipliers(std::vector<double> const & values) const = 0;
+
+  virtual void
+  set_activation_shift(double const shift) const = 0;
+
+  virtual DeformableContactData const &
+  get_data() const = 0;
+
+  virtual void
+  print_statistics(dealii::ConditionalOStream const & pcout) const = 0;
+};
+
+template<int dim, typename Number>
+class DeformableContact : public DeformableContactBase<dim, Number>
 {
 public:
   typedef dealii::LinearAlgebra::distributed::Vector<Number> VectorType;

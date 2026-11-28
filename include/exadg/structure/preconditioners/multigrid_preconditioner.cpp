@@ -331,7 +331,7 @@ MultigridPreconditioner<dim, Number>::initialize_operator(
       level_data.log_linearization    = false;
       level_data.verify               = false;
 
-      auto contact = std::make_shared<DeformableContact<dim, MultigridNumber>>();
+      auto contact = create_deformable_contact<dim, MultigridNumber>(level_data);
       contact->setup(matrix_free_level.get_dof_handler(data.dof_index),
                      constrained_dofs,
                      level_data);
