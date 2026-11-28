@@ -278,15 +278,20 @@ class RingPostProcessor : public PostProcessor<dim, Number>
 public:
   typedef typename PostProcessor<dim, Number>::VectorType VectorType;
 
-  RingPostProcessor(PostProcessorData<dim> const &  pp_data,
-                    MPI_Comm const &                mpi_comm,
-                    std::vector<dealii::Point<dim>> points,
-                    std::string const &             filename,
-                    double const                    p_max)
+  RingPostProcessor(PostProcessorData<dim> const &   pp_data,
+                    MPI_Comm const &                 mpi_comm,
+                    std::vector<dealii::Point<dim>>  points,
+                    std::string const &              filename,
+                    double const                     p_max,
+                    dealii::types::boundary_id const inner_id,
+                    unsigned int const               symmetry_factor)
     : PostProcessor<dim, Number>(pp_data, mpi_comm),
+      mpi_comm(mpi_comm),
       points(points),
       filename(filename),
-      p_max(p_max)
+      p_max(p_max),
+      inner_id(inner_id),
+      symmetry_factor(symmetry_factor)
   {
   }
 
@@ -296,27 +301,79 @@ public:
     PostProcessor<dim, Number>::setup(pde_operator_in);
     pde_operator = &pde_operator_in;
 
-    // DoF indices of the vertices
+    // DoF indices of the vertices (locally owned cells, combined over the processes: index + 1,
+    // 0 if not found)
     dealii::DoFHandler<dim> const & dof_handler = pde_operator->get_dof_handler();
-    vertex_dofs.assign(points.size(), std::vector<dealii::types::global_dof_index>(dim, 0));
-    std::vector<bool> found(points.size(), false);
+    std::vector<dealii::types::global_dof_index> dofs(points.size() * dim, 0);
     for(auto const & cell : dof_handler.active_cell_iterators())
-      for(unsigned int const v : cell->vertex_indices())
-        for(unsigned int i = 0; i < points.size(); ++i)
-          if(cell->vertex(v).distance(points[i]) < 1e-10)
-          {
-            for(unsigned int d = 0; d < dim; ++d)
-              vertex_dofs[i][d] = cell->vertex_dof_index(v, d);
-            found[i] = true;
-          }
+      if(cell->is_locally_owned())
+        for(unsigned int const v : cell->vertex_indices())
+          for(unsigned int i = 0; i < points.size(); ++i)
+            if(cell->vertex(v).distance(points[i]) < 1e-10)
+              for(unsigned int d = 0; d < dim; ++d)
+                dofs[i * dim + d] = cell->vertex_dof_index(v, d) + 1;
+    {
+      int const ierr = MPI_Allreduce(MPI_IN_PLACE,
+                                     dofs.data(),
+                                     dofs.size(),
+                                     dealii::Utilities::MPI::mpi_type_id_for_type<
+                                       dealii::types::global_dof_index>,
+                                     MPI_MAX,
+                                     mpi_comm);
+      AssertThrowMPI(ierr);
+    }
+    vertex_dofs.assign(points.size(), std::vector<dealii::types::global_dof_index>(dim, 0));
     for(unsigned int i = 0; i < points.size(); ++i)
-      AssertThrow(found[i], dealii::ExcMessage("Ring point is not a vertex of the mesh."));
+      for(unsigned int d = 0; d < dim; ++d)
+      {
+        AssertThrow(dofs[i * dim + d] > 0,
+                    dealii::ExcMessage("Ring point is not a vertex of the mesh."));
+        vertex_dofs[i][d] = dofs[i * dim + d] - 1;
+      }
 
-    std::ofstream f(filename);
-    f << "# load factor, pressure, displacements of the points";
-    for(auto const & point : points)
-      f << " (" << point << ")";
-    f << std::endl;
+    // vertices of the inner surface (boundary id inner_id) ordered by the angle: reference
+    // position and DoFs, gathered from all processes
+    std::vector<double> local;
+    for(auto const & cell : dof_handler.active_cell_iterators())
+      if(cell->is_locally_owned())
+        for(unsigned int const f : cell->face_indices())
+          if(cell->at_boundary(f) and cell->face(f)->boundary_id() == inner_id)
+            for(unsigned int const v : cell->face(f)->vertex_indices())
+            {
+              dealii::Point<dim> const X = cell->face(f)->vertex(v);
+              local.insert(local.end(),
+                           {std::atan2(X[1], X[0]),
+                            X[0],
+                            X[1],
+                            double(cell->face(f)->vertex_dof_index(v, 0)),
+                            double(cell->face(f)->vertex_dof_index(v, 1))});
+            }
+    std::map<dealii::types::global_dof_index, std::array<double, 5>> inner;
+    for(std::vector<double> const & other : dealii::Utilities::MPI::all_gather(mpi_comm, local))
+      for(unsigned int k = 0; k + 4 < other.size(); k += 5)
+        inner[dealii::types::global_dof_index(other[k + 3])] = {
+          {other[k], other[k + 1], other[k + 2], other[k + 3], other[k + 4]}};
+    std::vector<std::array<double, 5>> sorted;
+    for(auto const & entry : inner)
+      sorted.push_back(entry.second);
+    std::sort(sorted.begin(), sorted.end());
+    inner_X.clear();
+    inner_dofs.clear();
+    for(auto const & entry : sorted)
+    {
+      inner_X.emplace_back(entry[1], entry[2]);
+      inner_dofs.push_back({{dealii::types::global_dof_index(entry[3]),
+                             dealii::types::global_dof_index(entry[4])}});
+    }
+
+    if(dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0)
+    {
+      std::ofstream f(filename);
+      f << "# load factor, pressure, displacements of the points";
+      for(auto const & point : points)
+        f << " (" << point << ")";
+      f << ", area enclosed by the inner surface (full ring)" << std::endl;
+    }
   }
 
   void
@@ -327,21 +384,58 @@ public:
     PostProcessor<dim, Number>::do_postprocessing(solution, time, time_step_number);
 
     // load factor of the operator (the quasi-static driver does not pass the time)
-    double const t = pde_operator->compute_contact_quantities(solution, false).time;
-    std::ofstream f(filename, std::ios::app);
-    f << std::scientific << std::setprecision(12) << t << " " << p_max * t;
+    double const        t = pde_operator->compute_contact_quantities(solution, false).time;
+    std::vector<double> values;
     for(auto const & dofs : vertex_dofs)
       for(unsigned int d = 0; d < dim; ++d)
-        f << " " << solution(dofs[d]);
-    f << std::endl;
+        values.push_back(solution.in_local_range(dofs[d]) ? double(solution(dofs[d])) : 0.0);
+    for(auto const & dofs : inner_dofs)
+      for(unsigned int d = 0; d < dim; ++d)
+        values.push_back(solution.in_local_range(dofs[d]) ? double(solution(dofs[d])) : 0.0);
+    {
+      int const ierr =
+        MPI_Allreduce(MPI_IN_PLACE, values.data(), values.size(), MPI_DOUBLE, MPI_SUM, mpi_comm);
+      AssertThrowMPI(ierr);
+    }
+
+    // area enclosed by the inner surface: polygon of the deformed vertices (ordered by the
+    // reference angle) closed through the origin (quarter ring: the end points lie on the symmetry
+    // lines, half ring: on x = 0), times the number of symmetric parts
+    unsigned int const offset = vertex_dofs.size() * dim;
+    double             area   = 0.0;
+    dealii::Point<dim> previous;
+    for(unsigned int i = 0; i <= inner_X.size(); ++i)
+    {
+      dealii::Point<dim> x;
+      if(i < inner_X.size())
+        for(unsigned int d = 0; d < dim; ++d)
+          x[d] = inner_X[i][d] + values[offset + i * dim + d];
+      area += 0.5 * (previous[0] * x[1] - x[0] * previous[1]);
+      previous = x;
+    }
+    area *= symmetry_factor;
+
+    if(dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0)
+    {
+      std::ofstream f(filename, std::ios::app);
+      f << std::scientific << std::setprecision(12) << t << " " << p_max * t;
+      for(unsigned int i = 0; i < offset; ++i)
+        f << " " << values[i];
+      f << " " << area << std::endl;
+    }
   }
 
 private:
+  MPI_Comm const                                            mpi_comm;
   std::vector<dealii::Point<dim>>                           points;
   std::string const                                         filename;
   double const                                              p_max;
   Operator<dim, Number> const *                             pde_operator = nullptr;
   std::vector<std::vector<dealii::types::global_dof_index>> vertex_dofs;
+  dealii::types::boundary_id const                          inner_id;
+  unsigned int const                                        symmetry_factor;
+  std::vector<dealii::Point<dim>>                           inner_X;
+  std::vector<std::array<dealii::types::global_dof_index, 2>> inner_dofs;
 };
 
 template<int dim, typename Number>
@@ -446,7 +540,18 @@ public:
                         postprocess_every_load_step,
                         "Postprocessing (output, contact quantities) after every load step.");
       prm.add_parameter("Preconditioner", preconditioner, "Preconditioner (None, AMG, ...).");
+      prm.add_parameter("AMGSmoother",
+                        amg_smoother,
+                        "AMG (ML) smoother: ILU (block ILU in parallel) or Chebyshev.");
+      prm.add_parameter("AMGSmootherSweeps", amg_smoother_sweeps, "AMG (ML) smoother sweeps.");
       prm.add_parameter("NewtonAbsTol", newton_abs_tol, "Absolute tolerance of Newton's method.");
+      prm.add_parameter("NewtonMaxIterations",
+                        newton_max_iterations,
+                        "Maximum number of Newton iterations per load step.");
+      prm.add_parameter("AdaptiveLoadIncrement",
+                        adaptive_load_increment,
+                        "Keep a reduced load increment after a failed step, double it after "
+                        "steps with at most 6 Newton iterations.");
     }
     prm.leave_subsection();
   }
@@ -492,7 +597,11 @@ private:
     this->param.mapping_degree_coarse_grids = 1;
 
     this->param.grid.element_type       = ElementType::Hypercube;
-    this->param.grid.triangulation_type = TriangulationType::Serial;
+    // parallel runs: distributed triangulation (serial runs keep the serial triangulation and
+    // therefore the cell order of the reference results)
+    this->param.grid.triangulation_type =
+      (dealii::Utilities::MPI::n_mpi_processes(this->mpi_comm) > 1) ? TriangulationType::Distributed :
+                                                                       TriangulationType::Serial;
     // h-multigrid with separate coarse triangulations (required by the deformable contact on the
     // multigrid levels)
     this->param.grid.create_coarse_triangulations = (preconditioner == Preconditioner::Multigrid);
@@ -501,7 +610,9 @@ private:
     this->param.sparse_matrix_type        = SparseMatrixType::Trilinos;
 
     // Newton's method with the line search settings of the rigid obstacle application
-    this->param.newton_solver_data = Newton::SolverData(50, newton_abs_tol, 1.e-9, 6);
+    this->param.newton_solver_data =
+      Newton::SolverData(newton_max_iterations, newton_abs_tol, 1.e-9, 6);
+    this->param.adaptive_load_increment = adaptive_load_increment;
     this->param.newton_solver_data.n_nonmonotone_steps = nonmonotone_steps;
     this->param.newton_solver_data.nonmonotone_factor  = nonmonotone_factor;
     this->param.newton_solver_data.max_iter_damping    = 20;
@@ -517,6 +628,8 @@ private:
     this->param.solver_data =
       SolverData(1e4, 1.e-14, 1.e-6, symmetric ? LinearSolver::CG : LinearSolver::GMRES, 100);
     this->param.preconditioner = preconditioner;
+    this->param.multigrid_data.coarse_problem.amg_data.ml_data.smoother_type   = amg_smoother.c_str();
+    this->param.multigrid_data.coarse_problem.amg_data.ml_data.smoother_sweeps = amg_smoother_sweeps;
 
     this->param.multigrid_data.type                          = MultigridType::hMG;
     this->param.multigrid_data.smoother_data.smoother        = MultigridSmoother::Chebyshev;
@@ -921,7 +1034,9 @@ private:
         this->mpi_comm,
         points,
         this->output_parameters.directory + this->output_parameters.filename + "_ring.txt",
-        pressure);
+        pressure,
+        (ring_model == RingModel::Half) ? 20 : 21,
+        (ring_model == RingModel::Half) ? 2 : 4);
     }
 
     std::shared_ptr<PostProcessor<dim, Number>> post(
@@ -993,9 +1108,13 @@ private:
 
   double load_increment              = 0.05;
   bool   postprocess_every_load_step = false;
+  bool   adaptive_load_increment     = false;
+  unsigned int newton_max_iterations = 50;
   double newton_abs_tol              = 1.e-8;
 
-  Preconditioner preconditioner = Preconditioner::AMG;
+  Preconditioner preconditioner       = Preconditioner::AMG;
+  std::string    amg_smoother         = "ILU";
+  unsigned int   amg_smoother_sweeps  = 1;
 };
 
 } // namespace Structure

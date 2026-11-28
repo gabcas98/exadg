@@ -556,3 +556,57 @@ New in the library for this test:
 
 Test `tests/pressurized_ring_self_contact.json`: half ring t / R = 0.105, L = 2, up to sigma = 6.5,
 augmented Lagrangian, verified search (8 s).
+
+## MPI parallelization, adaptive load stepping, multigrid with point constraints (measured 2026-11-28)
+
+Parallel deformable contact (`DeformableContact`, no restriction to serial runs any more):
+- the contact faces and vertices of all processes are replicated (allgather in setup, in the
+  order of the processes; the contact surfaces of a 2d problem are curves), the slave points are
+  only created for the faces of the locally owned cells, the constrained flags are combined with
+  MPI_MAX (known by the owner of a DoF),
+- reads: copy into a vector with the DoFs of all contact vertices (and of the slave cells for
+  Nitsche's method) as ghosts, writes: ghosted vector, `compress(add)`, added to the owned DoFs;
+  serial runs use the vectors directly (identical to the previous code path),
+- preconditioner matrix: entries of rows owned by other processes are sent to the owner
+  (`some_to_some`), the contact couplings of the pattern are gathered on all processes, the
+  pattern of the elasticity operator is built with locally relevant rows and distributed (as in
+  `OperatorBase`),
+- reductions in the contact quantities, the Uzawa stopping test, the pattern test and the
+  statistics; the linearized contact term returns without communication if no point is active
+  on any process,
+- the application uses a distributed triangulation for more than one process,
+- bug fix: the postprocessor of the deformable contact called a collective function on rank 0
+  only (deadlock with the rigid obstacle contact).
+
+Checks: all 9 deformable contact tests with 2 and 4 processes agree with the serial references in
+all printed digits (one test: last digit); verified search with 4 processes: 0 mismatches in
+5.8e6 queries; pressurized half ring L = 4 (34850 DoFs) with 1, 2, 4, 8 processes: crown
+displacement within 1e-8, Southwell buckling pressure identical in all printed digits.
+
+Adaptive load increment (`Parameters::adaptive_load_increment`, application
+`AdaptiveLoadIncrement`, default off): after a failed load step the reduced increment is kept and
+doubled again after steps with at most 6 Newton iterations; `NewtonMaxIterations` (default 50).
+Before, every step after a reduction started again with the full increment and failed again
+close to the bifurcation (60-80 % of the run time in failed attempts).
+
+Multigrid: `MultigridPreconditionerBase::set_point_constraints()` adds the point constraints to
+the constraints of all levels (separate coarse triangulations), so the half ring can use the
+matrix-free multigrid with the contact on all levels.
+
+Pressurized half ring, L = 4 (34850 DoFs), sigma up to 8, load increment 0.005, identical results
+(sigma_cr = 3.086762, crown displacement within 1e-8, first contact within one load increment):
+
+| configuration | wall time | speedup | step reductions | linear its / Newton |
+|---|---|---|---|---|
+| AMG (ML, ILU), serial, fixed increment | 637 s | 1.0 | 27 | 31.2 |
+| AMG, serial, adaptive increment, max 20 Newton its | 373 s | 1.7 | 9 | 28.4 |
+| multigrid, serial, adaptive | 855 s | 0.7 | 9 | 8.2 |
+| AMG, 8 processes, adaptive | 127 s | 5.0 | 9 | 32.3 |
+| multigrid, 8 processes, adaptive | 204 s | 3.1 | 10 | 7.3 |
+
+The multigrid needs 4 times fewer iterations and scales better (4.2 with 8 processes against 2.9
+for the AMG), but for these 2d Q1 problems the matrix-free neo-Hookean operator on all levels
+costs more than the assembled matrix of the AMG. The ML smoother `Chebyshev` instead of the block
+ILU (`AMGSmoother`) gave 201 s instead of 218 s with 8 processes (fixed increment). With 8
+processes the remaining contact overhead is the synchronization of the ghost exchange and the
+load imbalance of the search (slave points only on the processes owning the inner surface).

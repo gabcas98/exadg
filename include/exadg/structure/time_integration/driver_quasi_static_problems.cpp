@@ -209,6 +209,11 @@ DriverQuasiStatic<dim, Number>::do_solve()
     // re-init increment for next load step
     if(step_number == 0)
       load_increment = param.load_increment - last_load_increment;
+    else if(param.adaptive_load_increment)
+      load_increment =
+        std::min(param.load_increment,
+                 (std::get<0>(iter) <= param.adaptive_load_increment_newton_target ? 2.0 : 1.0) *
+                   last_load_increment);
     else
       load_increment = param.load_increment;
 

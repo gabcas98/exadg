@@ -246,6 +246,13 @@ public:
   // beginning and at the end only)
   bool postprocess_every_load_step;
 
+  // quasi-static problems: adaptive load increment. After a failed load step (halved increment),
+  // the reduced increment is kept and increased again by a factor of 2 (up to load_increment)
+  // after load steps that converged in at most adaptive_load_increment_newton_target Newton
+  // iterations (default: the next step starts again with load_increment)
+  bool         adaptive_load_increment;
+  unsigned int adaptive_load_increment_newton_target;
+
 
   /**************************************************************************************/
   /*                                                                                    */

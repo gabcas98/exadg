@@ -95,6 +95,18 @@ public:
   }
 
   /*
+   * Homogeneous constraints of single vertices (reference position, components) on all levels
+   * (only for separate coarse triangulations, the vertex has to exist on all levels). Has to be
+   * called before initialize().
+   */
+  void
+  set_point_constraints(
+    std::vector<std::pair<dealii::Point<dim>, dealii::ComponentMask>> const & constraints)
+  {
+    point_constraints = constraints;
+  }
+
+  /*
    * Initialization function.
    */
   void
@@ -272,6 +284,8 @@ protected:
   std::shared_ptr<MultigridTransfer<dim, MultigridNumber, VectorTypeMG>> transfers;
 
   std::vector<MGLevelInfo> level_info;
+
+  std::vector<std::pair<dealii::Point<dim>, dealii::ComponentMask>> point_constraints;
 
 private:
   /**

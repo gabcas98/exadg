@@ -25,12 +25,14 @@
 // C/C++
 #include <array>
 #include <limits>
+#include <map>
 #include <set>
 #include <utility>
 #include <vector>
 
 // deal.II
 #include <deal.II/base/conditional_ostream.h>
+#include <deal.II/base/partitioner.h>
 #include <deal.II/base/point.h>
 #include <deal.II/base/tensor.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -656,6 +658,20 @@ private:
   void
   compute_positions(VectorType const & u, Configuration & x) const;
 
+  /*
+   * Parallel runs: u with the values of all contact DoFs (copy into the ghosted buffer; serial:
+   * u itself). The writes into dst are collected in a ghosted vector (begin_write()) and added to
+   * the owners of the DoFs (end_write()); serial: dst itself. Collective operations.
+   */
+  VectorType const &
+  import(VectorType const & u, VectorType & buffer) const;
+
+  VectorType &
+  begin_write(VectorType & dst) const;
+
+  void
+  end_write(VectorType & dst) const;
+
   dealii::Point<dim>
   slave_position(Configuration const & x, unsigned int const point) const;
 
@@ -706,6 +722,28 @@ private:
              std::vector<ContactProjection<dim>> & result) const;
 
   DeformableContactData data;
+
+  /*
+   * Parallel data: all contact faces and vertices are replicated on all processes (in the order of
+   * the processes, face_rank: process of the cell of the face); the slave points are only created
+   * for the faces of the locally owned cells. The vectors with the partitioner contain the DoFs of
+   * all contact vertices (and of the slave cells for Nitsche's method) as ghosts.
+   */
+  MPI_Comm                                                   mpi_comm = MPI_COMM_SELF;
+  unsigned int                                               n_ranks  = 1;
+  unsigned int                                               rank     = 0;
+  std::vector<unsigned int>                                  face_rank;
+  std::shared_ptr<dealii::Utilities::MPI::Partitioner const> partitioner;
+  // locally owned DoFs that receive contact contributions
+  std::vector<dealii::types::global_dof_index> owned_contact_dofs;
+  // owner of the contact DoFs that are not locally owned
+  std::map<dealii::types::global_dof_index, unsigned int> dof_owner;
+  mutable VectorType                                      u_ghosted, v_ghosted, dst_ghosted;
+  // set_linearization() has been called (on all processes), and there are active points at the
+  // linearization state on some process (otherwise, the linearized contact term vanishes and the
+  // Jacobian-vector products, diagonal and matrix contributions return without communication)
+  mutable bool linearized = false;
+  mutable bool any_active = false;
 
   std::vector<Vertex>     vertices;
   std::vector<Face>       faces;

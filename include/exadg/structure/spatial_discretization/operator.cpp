@@ -115,10 +115,6 @@ Operator<dim, Number>::initialize_dof_handler_and_constraints()
   // homogeneous constraints of single vertices
   if(not boundary_descriptor->point_constraints.empty())
   {
-    AssertThrow(param.preconditioner != Preconditioner::Multigrid,
-                dealii::ExcMessage("Point constraints are not available with the multigrid "
-                                   "preconditioner."));
-
     std::vector<unsigned int> found(boundary_descriptor->point_constraints.size(), 0);
     for(auto const & cell : dof_handler.active_cell_iterators())
     {
@@ -631,6 +627,7 @@ Operator<dim, Number>::setup_preconditioner()
         dirichlet_bc_component_mask.insert(pair_mask(iter, default_mask));
       }
 
+      mg_preconditioner->set_point_constraints(boundary_descriptor->point_constraints);
       mg_preconditioner->initialize(param.multigrid_data,
                                     grid,
                                     multigrid_mappings,
@@ -675,6 +672,7 @@ Operator<dim, Number>::setup_preconditioner()
         dirichlet_bc_component_mask.insert(pair_mask(iter, default_mask));
       }
 
+      mg_preconditioner->set_point_constraints(boundary_descriptor->point_constraints);
       mg_preconditioner->initialize(param.multigrid_data,
                                     grid,
                                     multigrid_mappings,

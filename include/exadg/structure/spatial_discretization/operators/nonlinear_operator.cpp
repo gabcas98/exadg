@@ -21,6 +21,7 @@
 
 #include <deal.II/dofs/dof_tools.h>
 #include <deal.II/lac/dynamic_sparsity_pattern.h>
+#include <deal.II/lac/sparsity_tools.h>
 
 #include <exadg/functions_and_boundary_conditions/evaluate_functions.h>
 #include <exadg/operators/interior_penalty_parameter.h>
@@ -454,7 +455,7 @@ NonLinearOperator<dim, Number>::calculate_system_matrix(
 
   // slave-master coupling: extend the sparsity pattern if the current active pairs need couplings
   // that are not contained (the pattern of the elasticity operator is rebuilt as in
-  // OperatorBase::init_system_matrix(), serial)
+  // OperatorBase::init_system_matrix(): locally relevant rows, distributed to the owners)
   if(contact and deformable_contact->get_data().preconditioner_coupling and
      not deformable_contact->pattern_contains_couplings())
   {
@@ -465,10 +466,16 @@ NonLinearOperator<dim, Number>::calculate_system_matrix(
     // the pattern of the elasticity operator is computed once
     if(not elasticity_pattern)
     {
-      elasticity_pattern = std::make_shared<dealii::DynamicSparsityPattern>(owned_dofs.size(),
-                                                                            owned_dofs.size(),
-                                                                            owned_dofs);
+      dealii::IndexSet const relevant_dofs =
+        dealii::DoFTools::extract_locally_relevant_dofs(dof_handler);
+      elasticity_pattern = std::make_shared<dealii::DynamicSparsityPattern>(relevant_dofs.size(),
+                                                                            relevant_dofs.size(),
+                                                                            relevant_dofs);
       dealii::DoFTools::make_sparsity_pattern(dof_handler, *elasticity_pattern, *this->constraint);
+      dealii::SparsityTools::distribute_sparsity_pattern(*elasticity_pattern,
+                                                         owned_dofs,
+                                                         dof_handler.get_mpi_communicator(),
+                                                         relevant_dofs);
     }
     // the set of contact couplings only grows, so it is added to the cached pattern in place
     // (DynamicSparsityPattern cannot be copied when it is not empty)

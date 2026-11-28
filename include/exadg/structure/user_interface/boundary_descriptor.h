@@ -87,8 +87,8 @@ struct BoundaryDescriptor
 
   // Homogeneous Dirichlet constraints of single vertices (reference position, selected
   // components), e.g. to suppress a rigid body mode in a direction in which the displacement of
-  // this vertex vanishes by symmetry. Not available with the multigrid preconditioner (the
-  // constraints of the multigrid levels are created from boundary IDs).
+  // this vertex vanishes by symmetry. Multigrid: the vertex has to exist on all levels (separate
+  // coarse triangulations).
   std::vector<std::pair<dealii::Point<dim>, dealii::ComponentMask>> point_constraints;
 
   // Frictionless contact with a rigid obstacle (penalty method, see

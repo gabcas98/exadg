@@ -79,6 +79,8 @@ Parameters::Parameters()
     // quasi-static solver
     load_increment(1.0),
     postprocess_every_load_step(false),
+    adaptive_load_increment(false),
+    adaptive_load_increment_newton_target(6),
 
     // SPATIAL DISCRETIZATION
     grid(GridData()),
@@ -273,6 +275,10 @@ Parameters::print_parameters_temporal_discretization(dealii::ConditionalOStream 
     // printed only if active (unchanged output of the existing tests)
     if(postprocess_every_load_step)
       print_parameter(pcout, "postprocess_every_load_step", postprocess_every_load_step);
+    if(adaptive_load_increment)
+      print_parameter(pcout,
+                      "adaptive_load_increment (Newton target)",
+                      adaptive_load_increment_newton_target);
   }
 
   if(problem_type == ProblemType::Unsteady)

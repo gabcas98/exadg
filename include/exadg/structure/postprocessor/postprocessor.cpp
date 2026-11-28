@@ -133,14 +133,14 @@ PostProcessor<dim, Number>::evaluate_contact(VectorType const & solution, double
           << "  Min. gap:                  " << std::setprecision(5) << q.min_gap << std::endl
           << std::defaultfloat;
 
+    // time (load factor) of the operator, as for the rigid obstacles (the quasi-static driver does
+    // not pass the time to the postprocessor); collective, since it evaluates the rigid contact
+    (void)time;
+    double const load_factor = pde_operator->compute_contact_quantities(solution, false).time;
     if(dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0)
     {
       std::ofstream f(data.directory + data.filename + "_deformable.txt", std::ios::app);
-      // time (load factor) of the operator, as for the rigid obstacles (the quasi-static driver
-      // does not pass the time to the postprocessor)
-      (void)time;
-      f << std::scientific << std::setprecision(16)
-        << pde_operator->compute_contact_quantities(solution, false).time;
+      f << std::scientific << std::setprecision(16) << load_factor;
       for(unsigned int d = 0; d < dim; ++d)
         f << " " << q.force[d];
       f << " " << q.n_active << " " << q.active_area << " " << q.max_pressure << " " << q.min_gap

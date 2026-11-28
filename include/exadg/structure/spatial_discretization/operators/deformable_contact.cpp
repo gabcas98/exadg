@@ -532,10 +532,6 @@ DeformableContact<dim, Number>::setup(
 
   AssertThrow(dim == 2,
               dealii::ExcMessage("Contact between deformable surfaces is only implemented in 2d."));
-  AssertThrow(dealii::Utilities::MPI::n_mpi_processes(dof_handler.get_mpi_communicator()) == 1,
-              dealii::ExcMessage("Contact between deformable surfaces is only implemented for "
-                                 "serial runs (the opposite surface is accessed through global "
-                                 "DoF indices)."));
   AssertThrow(not dof_handler.get_triangulation().has_hanging_nodes(),
               dealii::ExcMessage("Hanging nodes are not supported by the deformable contact."));
 
@@ -569,15 +565,30 @@ DeformableContact<dim, Number>::setup(
 
   vertices.clear();
   faces.clear();
+  face_rank.clear();
   pairs.clear();
   slave_faces.clear();
   slave_points.clear();
 
-  std::map<dealii::types::global_dof_index, unsigned int>         vertex_index;
-  std::map<dealii::types::boundary_id, std::vector<unsigned int>> faces_by_id;
+  mpi_comm = dof_handler.get_mpi_communicator();
+  n_ranks  = dealii::Utilities::MPI::n_mpi_processes(mpi_comm);
+  rank     = dealii::Utilities::MPI::this_mpi_process(mpi_comm);
 
+  /*
+   * Contact faces of the locally owned cells: boundary id, orientation of the outward normal with
+   * respect to the tangent, reference positions and DoFs of the two vertices. All faces are
+   * replicated on all processes in the order of the processes (the contact surfaces of a 2d
+   * problem are curves); slave points are only created for the local faces.
+   */
+  unsigned int const                           n_reals = 2 + 2 * dim, n_face_dofs = 2 * dim;
+  std::vector<double>                          local_reals;
+  std::vector<dealii::types::global_dof_index> local_dofs;
+  std::vector<std::pair<typename dealii::DoFHandler<dim>::active_cell_iterator, unsigned int>>
+    local_cells;
   for(auto const & cell : dof_handler.active_cell_iterators())
   {
+    if(not cell->is_locally_owned())
+      continue;
     for(unsigned int const f : cell->face_indices())
     {
       if(not cell->at_boundary(f))
@@ -586,14 +597,49 @@ DeformableContact<dim, Number>::setup(
       if(ids.find(id) == ids.end())
         continue;
 
+      // orientation of the outward normal with respect to the tangent (reference configuration)
+      dealii::Tensor<1, dim> const t       = cell->face(f)->vertex(1) - cell->face(f)->vertex(0);
+      dealii::Tensor<1, dim> const outward = cell->face(f)->center() - cell->center();
+      local_reals.push_back(id);
+      local_reals.push_back((rotate<dim>(t) * outward > 0.0) ? 1.0 : -1.0);
+      for(unsigned int v = 0; v < 2; ++v)
+        for(unsigned int c = 0; c < dim; ++c)
+        {
+          local_reals.push_back(cell->face(f)->vertex(v)[c]);
+          local_dofs.push_back(cell->face(f)->vertex_dof_index(v, c));
+        }
+      local_cells.emplace_back(cell, f);
+    }
+  }
+
+  std::vector<std::vector<double>> const all_reals =
+    (n_ranks == 1) ? std::vector<std::vector<double>>{local_reals} :
+                     dealii::Utilities::MPI::all_gather(mpi_comm, local_reals);
+  std::vector<std::vector<dealii::types::global_dof_index>> const all_dofs =
+    (n_ranks == 1) ? std::vector<std::vector<dealii::types::global_dof_index>>{local_dofs} :
+                     dealii::Utilities::MPI::all_gather(mpi_comm, local_dofs);
+
+  std::map<dealii::types::global_dof_index, unsigned int>         vertex_index;
+  std::map<dealii::types::boundary_id, std::vector<unsigned int>> faces_by_id;
+
+  for(unsigned int r = 0; r < all_reals.size(); ++r)
+    for(unsigned int i = 0; i < all_reals[r].size() / n_reals; ++i)
+    {
+      double const *                          reals = all_reals[r].data() + i * n_reals;
+      dealii::types::global_dof_index const * dofs  = all_dofs[r].data() + i * n_face_dofs;
+
       Face face;
-      face.boundary_id = id;
-      face.cell        = cell;
-      face.face_no     = f;
+      face.boundary_id = static_cast<dealii::types::boundary_id>(reals[0]);
+      face.orientation = reals[1];
+      if(r == rank)
+      {
+        face.cell    = local_cells[i].first;
+        face.face_no = local_cells[i].second;
+      }
 
       for(unsigned int v = 0; v < 2; ++v)
       {
-        dealii::types::global_dof_index const dof0 = cell->face(f)->vertex_dof_index(v, 0);
+        dealii::types::global_dof_index const dof0 = dofs[v * dim];
         auto const                            it   = vertex_index.find(dof0);
         if(it != vertex_index.end())
         {
@@ -602,11 +648,11 @@ DeformableContact<dim, Number>::setup(
         else
         {
           Vertex vertex;
-          vertex.X = cell->face(f)->vertex(v);
           for(unsigned int c = 0; c < dim; ++c)
           {
-            vertex.dof[c]         = cell->face(f)->vertex_dof_index(v, c);
-            vertex.constrained[c] = (constrained.find(vertex.dof[c]) != constrained.end());
+            vertex.X[c]           = reals[2 + v * dim + c];
+            vertex.dof[c]         = dofs[v * dim + c];
+            vertex.constrained[c] = false;
           }
           face.vertex[v]     = vertices.size();
           vertex_index[dof0] = vertices.size();
@@ -614,14 +660,26 @@ DeformableContact<dim, Number>::setup(
         }
       }
 
-      // orientation of the outward normal with respect to the tangent (reference configuration)
-      dealii::Tensor<1, dim> const t = vertices[face.vertex[1]].X - vertices[face.vertex[0]].X;
-      dealii::Tensor<1, dim> const outward = cell->face(f)->center() - cell->center();
-      face.orientation                     = (rotate<dim>(t) * outward > 0.0) ? 1.0 : -1.0;
-
-      faces_by_id[id].push_back(faces.size());
+      faces_by_id[face.boundary_id].push_back(faces.size());
       faces.push_back(face);
+      face_rank.push_back(r);
     }
+
+  // constrained DoFs: known by the owner of the DoF
+  {
+    std::vector<unsigned int> flags(vertices.size() * dim, 0);
+    for(unsigned int a = 0; a < vertices.size(); ++a)
+      for(unsigned int c = 0; c < dim; ++c)
+        flags[a * dim + c] = (constrained.find(vertices[a].dof[c]) != constrained.end()) ? 1 : 0;
+    if(n_ranks > 1)
+    {
+      int const ierr =
+        MPI_Allreduce(MPI_IN_PLACE, flags.data(), flags.size(), MPI_UNSIGNED, MPI_MAX, mpi_comm);
+      AssertThrowMPI(ierr);
+    }
+    for(unsigned int a = 0; a < vertices.size(); ++a)
+      for(unsigned int c = 0; c < dim; ++c)
+        vertices[a].constrained[c] = (flags[a * dim + c] == 1);
   }
 
   // smooth normals: neighbouring face with the same boundary id at each vertex, unless the angle
@@ -676,6 +734,10 @@ DeformableContact<dim, Number>::setup(
 
     for(unsigned int const face : faces_by_id[pair.slave])
     {
+      // slave points of the faces of the locally owned cells
+      if(face_rank[face] != rank)
+        continue;
+
       SlaveFace slave_face;
       slave_face.face        = face;
       slave_face.pair        = p;
@@ -776,11 +838,82 @@ DeformableContact<dim, Number>::setup(
                                  "method."));
   multipliers.assign(slave_points.size(), 0.0);
 
+  // vectors with the DoFs of all contact vertices (and of the slave cells for Nitsche's method)
+  {
+    std::vector<dealii::types::global_dof_index> contact;
+    for(Vertex const & vertex : vertices)
+      for(unsigned int c = 0; c < dim; ++c)
+        contact.push_back(vertex.dof[c]);
+    for(NitscheFace const & nitsche_face : nitsche_faces)
+      contact.insert(contact.end(), nitsche_face.dofs.begin(), nitsche_face.dofs.end());
+    std::sort(contact.begin(), contact.end());
+    contact.erase(std::unique(contact.begin(), contact.end()), contact.end());
+
+    dealii::IndexSet const & owned = dof_handler.locally_owned_dofs();
+    dealii::IndexSet         ghosts(dof_handler.n_dofs());
+    owned_contact_dofs.clear();
+    for(dealii::types::global_dof_index const dof : contact)
+      if(owned.is_element(dof))
+        owned_contact_dofs.push_back(dof);
+      else
+        ghosts.add_index(dof);
+    ghosts.compress();
+
+    partitioner = std::make_shared<dealii::Utilities::MPI::Partitioner>(owned, ghosts, mpi_comm);
+    u_ghosted.reinit(partitioner);
+    v_ghosted.reinit(partitioner);
+    dst_ghosted.reinit(partitioner);
+
+    dof_owner.clear();
+    if(n_ranks > 1)
+    {
+      std::vector<unsigned int> const owners =
+        dealii::Utilities::MPI::compute_index_owner(owned, ghosts, mpi_comm);
+      unsigned int k = 0;
+      for(dealii::types::global_dof_index const dof : ghosts)
+        dof_owner[dof] = owners[k++];
+    }
+  }
+
+  linearized = false;
+  any_active = false;
   list_built = false;
   lin_state.clear();
   lin_smooth.clear();
   last_state.clear();
   reset_statistics();
+}
+
+template<int dim, typename Number>
+typename DeformableContact<dim, Number>::VectorType const &
+DeformableContact<dim, Number>::import(VectorType const & u, VectorType & buffer) const
+{
+  if(n_ranks == 1)
+    return u;
+  buffer.copy_locally_owned_data_from(u);
+  buffer.update_ghost_values();
+  return buffer;
+}
+
+template<int dim, typename Number>
+typename DeformableContact<dim, Number>::VectorType &
+DeformableContact<dim, Number>::begin_write(VectorType & dst) const
+{
+  if(n_ranks == 1)
+    return dst;
+  dst_ghosted = 0.0;
+  return dst_ghosted;
+}
+
+template<int dim, typename Number>
+void
+DeformableContact<dim, Number>::end_write(VectorType & dst) const
+{
+  if(n_ranks == 1)
+    return;
+  dst_ghosted.compress(dealii::VectorOperation::add);
+  for(dealii::types::global_dof_index const dof : owned_contact_dofs)
+    dst(dof) += dst_ghosted(dof);
 }
 
 template<int dim, typename Number>
@@ -1438,6 +1571,7 @@ double
 DeformableContact<dim, Number>::verify_smooth_derivatives(VectorType const & u) const
 {
   AssertThrow(data.smooth_normals, dealii::ExcMessage("Requires smooth normals."));
+  AssertThrow(n_ranks == 1, dealii::ExcMessage("verify_smooth_derivatives(): serial only."));
 
   Configuration x;
   compute_positions(u, x);
@@ -1649,16 +1783,20 @@ DeformableContact<dim, Number>::point_vertices(unsigned int const             po
 
 template<int dim, typename Number>
 void
-DeformableContact<dim, Number>::evaluate_residual_add(VectorType & dst, VectorType const & u) const
+DeformableContact<dim, Number>::evaluate_residual_add(VectorType &       dst_in,
+                                                      VectorType const & u_in) const
 {
   ++stats.n_residuals;
+
+  VectorType const & u   = import(u_in, u_ghosted);
+  VectorType &       dst = begin_write(dst_in);
 
   compute_positions(u, last_positions);
   search_all(last_positions, data.search, last_state);
 
   // diagnostics: master switches and status changes of this residual evaluation (e.g. a line
   // search trial) with respect to the linearization state
-  if(data.log_linearization and lin_state.size() == last_state.size())
+  if(data.log_linearization and rank == 0 and lin_state.size() == last_state.size())
   {
     unsigned int n_switched = 0, n_status = 0;
     for(unsigned int p = 0; p < last_state.size(); ++p)
@@ -1726,13 +1864,18 @@ DeformableContact<dim, Number>::evaluate_residual_add(VectorType & dst, VectorTy
     add(dst, master.vertex[0], (1.0 - state.xi) * f);
     add(dst, master.vertex[1], state.xi * f);
   }
+
+  end_write(dst_in);
 }
 
 template<int dim, typename Number>
 void
-DeformableContact<dim, Number>::set_linearization(VectorType const & u) const
+DeformableContact<dim, Number>::set_linearization(VectorType const & u_in) const
 {
   ++stats.n_linearizations;
+
+  VectorType const & u = import(u_in, u_ghosted);
+  linearized           = true;
 
   Configuration x;
   compute_positions(u, x);
@@ -1773,6 +1916,13 @@ DeformableContact<dim, Number>::set_linearization(VectorType const & u) const
           lin_lambda[p] = A;
         }
       }
+
+    unsigned int active = 0;
+    for(char const a : lin_active)
+      active = std::max<unsigned int>(active, a);
+    if(n_ranks > 1)
+      active = dealii::Utilities::MPI::max(active, mpi_comm);
+    any_active = (active > 0);
   }
 
   // smooth normals: gradient and Hessian of the gap of the active points
@@ -1839,7 +1989,7 @@ DeformableContact<dim, Number>::set_linearization(VectorType const & u) const
     // master vertex): angle between the two normals and relative difference of |g|
     unsigned int n_overlap         = 0;
     double       max_overlap_angle = 0.0, min_relative_difference = 1.0;
-    if(data.log_linearization)
+    if(data.log_linearization and rank == 0)
       for(unsigned int p = 0; p < lin_state.size(); ++p)
       {
         if(not lin_state[p].active())
@@ -1868,13 +2018,13 @@ DeformableContact<dim, Number>::set_linearization(VectorType const & u) const
         n_overlap += overlap ? 1 : 0;
       }
 
-    if(data.log_linearization)
+    if(data.log_linearization and rank == 0)
       std::cout << "    overlap: " << n_overlap
                 << " active points with two admissible faces (max angle " << std::scientific
                 << std::setprecision(2) << max_overlap_angle << ", min relative |g| difference "
                 << min_relative_difference << ")" << std::defaultfloat << std::endl;
 
-    if(data.log_linearization)
+    if(data.log_linearization and rank == 0)
       std::cout << "    contact state: active " << n_active << " (+" << n_activated << " -"
                 << n_deactivated << "), master switches " << n_switched << " (max angle "
                 << std::scientific << std::setprecision(2) << max_angle << "), tolerance zone "
@@ -1898,7 +2048,8 @@ template<int dim, typename Number>
 bool
 DeformableContact<dim, Number>::pattern_contains_couplings() const
 {
-  for(unsigned int p = 0; p < lin_state.size(); ++p)
+  unsigned int contained = 1;
+  for(unsigned int p = 0; p < lin_state.size() and contained == 1; ++p)
   {
     if(not lin_active[p])
       continue;
@@ -1907,9 +2058,12 @@ DeformableContact<dim, Number>::pattern_contains_couplings() const
       for(unsigned int const b : local)
         if(a < b and not fully_constrained(a) and not fully_constrained(b) and
            pattern_couplings.find({a, b}) == pattern_couplings.end())
-          return false;
+          contained = 0;
   }
-  return true;
+  // the pattern is rebuilt on all processes
+  if(n_ranks > 1)
+    contained = dealii::Utilities::MPI::min(contained, mpi_comm);
+  return contained == 1;
 }
 
 template<int dim, typename Number>
@@ -1925,6 +2079,22 @@ DeformableContact<dim, Number>::add_couplings_to_pattern(dealii::DynamicSparsity
       for(unsigned int const b : local)
         if(a < b and not fully_constrained(a) and not fully_constrained(b))
           pattern_couplings.insert({a, b});
+  }
+
+  // couplings of all processes (the rows of a coupling may be owned by another process; the
+  // pattern only stores its locally relevant rows)
+  if(n_ranks > 1)
+  {
+    std::vector<unsigned int> local;
+    for(auto const & pair : pattern_couplings)
+    {
+      local.push_back(pair.first);
+      local.push_back(pair.second);
+    }
+    for(std::vector<unsigned int> const & other :
+        dealii::Utilities::MPI::all_gather(mpi_comm, local))
+      for(unsigned int k = 0; k + 1 < other.size(); k += 2)
+        pattern_couplings.insert({other[k], other[k + 1]});
   }
 
   for(auto const & pair : pattern_couplings)
@@ -1944,11 +2114,27 @@ template<int dim, typename Number>
 void
 DeformableContact<dim, Number>::add_to_matrix(dealii::TrilinosWrappers::SparseMatrix & matrix) const
 {
-  if(lin_state.size() != slave_points.size())
+  if(not linearized or not any_active)
     return;
 
   ScopedTime timer(stats.t_matrix);
   ++stats.n_matrix_updates;
+
+  // entries of rows owned by other processes are sent to the owner
+  std::map<unsigned int, std::vector<double>> remote;
+  auto const                                  matrix_add = [&](dealii::types::global_dof_index const row,
+                                dealii::types::global_dof_index const col,
+                                double const                          value) {
+    if(n_ranks == 1 or partitioner->in_local_range(row))
+      matrix.add(row, col, value);
+    else
+    {
+      std::vector<double> & buffer = remote[dof_owner.at(row)];
+      buffer.push_back(row);
+      buffer.push_back(col);
+      buffer.push_back(value);
+    }
+  };
 
   // epsilon w (N_i n) (x) (N_j n) for the vertices i, j of one face with weights N
   auto const add_block = [&](std::array<unsigned int, 2> const & vertex,
@@ -1965,7 +2151,7 @@ DeformableContact<dim, Number>::add_to_matrix(dealii::TrilinosWrappers::SparseMa
           {
             if(vertices[vertex[j]].constrained[d])
               continue;
-            matrix.add(vertices[vertex[i]].dof[c],
+            matrix_add(vertices[vertex[i]].dof[c],
                        vertices[vertex[j]].dof[d],
                        factor * N[i] * N[j] * n[c] * n[d]);
           }
@@ -2007,7 +2193,7 @@ DeformableContact<dim, Number>::add_to_matrix(dealii::TrilinosWrappers::SparseMa
               Vertex const & vl = vertices[lin.topology.vertex[l]];
               if(vl.constrained[d])
                 continue;
-              matrix.add(vk.dof[c],
+              matrix_add(vk.dof[c],
                          vl.dof[d],
                          factor * lin.gradient[2 * k + c] * lin.gradient[2 * l + d]);
             }
@@ -2036,7 +2222,7 @@ DeformableContact<dim, Number>::add_to_matrix(dealii::TrilinosWrappers::SparseMa
             {
               if(vertices[vertex[j]].constrained[d])
                 continue;
-              matrix.add(vertices[vertex[i]].dof[c],
+              matrix_add(vertices[vertex[i]].dof[c],
                          vertices[vertex[j]].dof[d],
                          factor * N[i] * N[j] * state.normal[c] * state.normal[d]);
             }
@@ -2051,6 +2237,16 @@ DeformableContact<dim, Number>::add_to_matrix(dealii::TrilinosWrappers::SparseMa
       add_block(faces[state.master].vertex, {{1.0 - state.xi, state.xi}}, state.normal, factor);
     }
   }
+
+  if(n_ranks > 1)
+    for(auto const & [source, buffer] : dealii::Utilities::MPI::some_to_some(mpi_comm, remote))
+    {
+      (void)source;
+      for(unsigned int k = 0; k + 2 < buffer.size(); k += 3)
+        matrix.add(static_cast<dealii::types::global_dof_index>(buffer[k]),
+                   static_cast<dealii::types::global_dof_index>(buffer[k + 1]),
+                   buffer[k + 2]);
+    }
 
   matrix.compress(dealii::VectorOperation::add);
 }
@@ -2199,13 +2395,18 @@ DeformableContact<dim, Number>::apply_point_jacobian(unsigned int const point,
 
 template<int dim, typename Number>
 void
-DeformableContact<dim, Number>::apply_jacobian_add(VectorType & dst, VectorType const & v) const
+DeformableContact<dim, Number>::apply_jacobian_add(VectorType &       dst_in,
+                                                   VectorType const & v_in) const
 {
   ++stats.n_vmults;
   ScopedTime timer(stats.t_vmult);
 
-  AssertThrow(lin_state.size() == slave_points.size(),
-              dealii::ExcMessage("Deformable contact: linearization state not set."));
+  AssertThrow(linearized, dealii::ExcMessage("Deformable contact: linearization state not set."));
+  if(not any_active)
+    return;
+
+  VectorType const & v   = import(v_in, v_ghosted);
+  VectorType &       dst = begin_write(dst_in);
 
   // constrained entries of v are treated as zero (in apply_point_jacobian()), constrained rows of
   // dst are not written
@@ -2217,14 +2418,18 @@ DeformableContact<dim, Number>::apply_jacobian_add(VectorType & dst, VectorType 
   for(unsigned int p = 0; p < slave_points.size(); ++p)
     if(lin_active[p])
       apply_point_jacobian(p, read_dof, write);
+
+  end_write(dst_in);
 }
 
 template<int dim, typename Number>
 void
-DeformableContact<dim, Number>::add_diagonal(VectorType & diagonal) const
+DeformableContact<dim, Number>::add_diagonal(VectorType & diagonal_in) const
 {
-  if(lin_state.size() != slave_points.size())
+  if(not linearized or not any_active)
     return;
+
+  VectorType & diagonal = begin_write(diagonal_in);
 
   for(unsigned int p = 0; p < slave_points.size(); ++p)
   {
@@ -2258,14 +2463,18 @@ DeformableContact<dim, Number>::add_diagonal(VectorType & diagonal) const
         diagonal(dof) += entry;
       }
   }
+
+  end_write(diagonal_in);
 }
 
 template<int dim, typename Number>
 DeformableContactQuantities<dim>
-DeformableContact<dim, Number>::compute_quantities(VectorType const & u) const
+DeformableContact<dim, Number>::compute_quantities(VectorType const & u_in) const
 {
   // postprocessing: exhaustive search, which does not modify the Verlet list and the counters
   DeformableContactStatistics const stats_before = stats;
+
+  VectorType const & u = import(u_in, u_ghosted);
 
   Configuration x;
   compute_positions(u, x);
@@ -2302,15 +2511,27 @@ DeformableContact<dim, Number>::compute_quantities(VectorType const & u) const
     result.active_area += slave_points[p].weight;
     result.max_pressure = std::max(result.max_pressure, lambda);
   }
+
+  if(n_ranks > 1)
+  {
+    for(unsigned int c = 0; c < dim; ++c)
+      result.force[c] = dealii::Utilities::MPI::sum(result.force[c], mpi_comm);
+    result.n_active     = dealii::Utilities::MPI::sum(result.n_active, mpi_comm);
+    result.active_area  = dealii::Utilities::MPI::sum(result.active_area, mpi_comm);
+    result.min_gap      = dealii::Utilities::MPI::min(result.min_gap, mpi_comm);
+    result.max_pressure = dealii::Utilities::MPI::max(result.max_pressure, mpi_comm);
+  }
   return result;
 }
 
 template<int dim, typename Number>
 bool
-DeformableContact<dim, Number>::update_multipliers(VectorType const & u,
+DeformableContact<dim, Number>::update_multipliers(VectorType const & u_in,
                                                    double &           max_penetration) const
 {
   AssertThrow(data.augmented_lagrangian, dealii::ExcInternalError());
+
+  VectorType const & u = import(u_in, u_ghosted);
 
   Configuration x;
   compute_positions(u, x);
@@ -2326,6 +2547,8 @@ DeformableContact<dim, Number>::update_multipliers(VectorType const & u,
       if(updated[p] > 0.0)
         max_penetration = std::max(max_penetration, -state[p].gap);
     }
+  if(n_ranks > 1)
+    max_penetration = dealii::Utilities::MPI::max(max_penetration, mpi_comm);
 
   if(max_penetration <= data.uzawa_gap_tolerance)
     return true;
@@ -2363,7 +2586,7 @@ DeformableContact<dim, Number>::search(VectorType const &          u,
                                        ContactSearchStrategy const strategy) const
 {
   Configuration x;
-  compute_positions(u, x);
+  compute_positions(import(u, u_ghosted), x);
   std::vector<ContactProjection<dim>> result;
   search_all(x, strategy, result);
   return result;
@@ -2376,7 +2599,7 @@ DeformableContact<dim, Number>::ratio_displacement_to_skin(VectorType const & u)
   if(not list_built)
     return std::numeric_limits<double>::infinity();
   Configuration x;
-  compute_positions(u, x);
+  compute_positions(import(u, u_ghosted), x);
   return 2.0 * max_displacement_since_build(x) / data.skin;
 }
 
@@ -2419,7 +2642,7 @@ DeformableContact<dim, Number>::slave_point_position(VectorType const & u,
                                                      unsigned int const point) const
 {
   Configuration x;
-  compute_positions(u, x);
+  compute_positions(import(u, u_ghosted), x);
   return slave_position(x, point);
 }
 
@@ -2448,7 +2671,56 @@ template<int dim, typename Number>
 void
 DeformableContact<dim, Number>::print_statistics(dealii::ConditionalOStream const & pcout) const
 {
-  DeformableContactStatistics const & s = stats;
+  // parallel: counters of the slave points (search, verification, state changes) are summed, the
+  // numbers of calls and the wall times are the maximum over the processes
+  DeformableContactStatistics s                  = stats;
+  unsigned long               n_all_slave_points = slave_points.size();
+  if(n_ranks > 1)
+  {
+    auto const sum = [&](unsigned long & value) {
+      value = dealii::Utilities::MPI::sum(value, mpi_comm);
+    };
+    auto const max = [&](auto & value) { value = dealii::Utilities::MPI::max(value, mpi_comm); };
+    for(unsigned long * value : {&s.n_queries,
+                                 &s.n_projections,
+                                 &s.n_prefiltered,
+                                 &s.n_candidates,
+                                 &s.n_list_pairs,
+                                 &s.n_active,
+                                 &s.n_ties,
+                                 &s.n_cutoff,
+                                 &s.n_activated,
+                                 &s.n_deactivated,
+                                 &s.n_switched,
+                                 &s.n_in_tolerance_zone,
+                                 &s.n_verified,
+                                 &s.n_verify_mismatches,
+                                 &n_all_slave_points})
+      sum(*value);
+    for(unsigned long * value : {&s.n_residuals,
+                                 &s.n_linearizations,
+                                 &s.n_lin_reused,
+                                 &s.n_vmults,
+                                 &s.n_validity_checks,
+                                 &s.n_builds,
+                                 &s.n_uzawa,
+                                 &s.n_matrix_updates,
+                                 &s.n_pattern_updates,
+                                 &s.n_pattern_couplings})
+      max(*value);
+    for(double * value : {&s.max_switch_angle,
+                          &s.max_ratio_D_to_skin,
+                          &s.t_matrix,
+                          &s.t_build,
+                          &s.t_check,
+                          &s.t_search,
+                          &s.t_verify,
+                          &s.t_residual,
+                          &s.t_lin,
+                          &s.t_vmult})
+      max(*value);
+    s.min_abs_gap_changed = dealii::Utilities::MPI::min(s.min_abs_gap_changed, mpi_comm);
+  }
 
   unsigned long const n_verlet_queries =
     (data.search == ContactSearchStrategy::Verlet) ? s.n_queries : 0;
@@ -2457,7 +2729,7 @@ DeformableContact<dim, Number>::print_statistics(dealii::ConditionalOStream cons
         << "Deformable contact ("
         << (data.search == ContactSearchStrategy::Verlet ? "Verlet" : "Exhaustive")
         << (data.verify ? ", verified" : "") << "):" << std::endl
-        << "  slave points / master faces / vertices = " << slave_points.size() << " / " <<
+        << "  slave points / master faces / vertices = " << n_all_slave_points << " / " <<
     [&]() {
       unsigned int n = 0;
       for(auto const & pair : pairs)
@@ -2498,7 +2770,7 @@ DeformableContact<dim, Number>::print_statistics(dealii::ConditionalOStream cons
         << "  mean projections per query         = "
         << (s.n_queries > 0 ? double(s.n_projections) / s.n_queries : 0.0) << std::endl
         << "  mean active points per query sweep = "
-        << (s.n_queries > 0 ? double(s.n_active) * slave_points.size() / s.n_queries : 0.0)
+        << (s.n_queries > 0 ? double(s.n_active) * n_all_slave_points / s.n_queries : 0.0)
         << std::endl
         << "  max 2 D_max / skin (valid lists)   = " << s.max_ratio_D_to_skin << std::endl
         << "  Uzawa updates (augmented Lagrangian) = " << s.n_uzawa << std::endl
