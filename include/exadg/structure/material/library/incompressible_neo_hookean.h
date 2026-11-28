@@ -66,6 +66,13 @@ struct IncompressibleNeoHookeanData : public MaterialData
   // is given in units of the time of the operator (the load factor for quasi-static problems).
   double viscous_fraction = 0.0;
   double relaxation_time  = 0.0;
+
+  // Ogden isochoric part instead of the neo-Hookean one (2d plane strain only):
+  // Psi_iso = sum_p 2 mu_p / alpha_p^2 (lambda_bar_1^alpha_p + lambda_bar_2^alpha_p +
+  // lambda_bar_3^alpha_p - 3), lambda_bar_i = J^(-1/3) lambda_i, lambda_3 = 1; the initial shear
+  // modulus is sum_p mu_p (one term with alpha = 2: neo-Hookean with mu = mu_1). The tangent of the
+  // isochoric part is computed by central finite differences of the stress.
+  std::vector<double> ogden_mu, ogden_alpha;
 };
 
 template<int dim, typename Number>

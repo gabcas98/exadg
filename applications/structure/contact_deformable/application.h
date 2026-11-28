@@ -511,6 +511,10 @@ public:
                         "Neo-Hookean: relaxing fraction gamma of the shear modulus (Maxwell element, "
                         "long-term shear modulus (1 - gamma) mu).");
       prm.add_parameter("RelaxationTime", relaxation_time, "Neo-Hookean: relaxation time tau.");
+      prm.add_parameter("OgdenAlpha",
+                        ogden_alpha,
+                        "Neo-Hookean material: one-term Ogden isochoric part with this exponent "
+                        "and the same initial shear modulus (0: neo-Hookean; 2d plane strain).");
       prm.add_parameter("LoadDuration",
                         load_duration,
                         "Physical duration of the quasi-static load path (load factor 0 -> 1).");
@@ -1092,6 +1096,11 @@ private:
                                                         bulk_modulus,
                                                         Type2D::PlaneStrain);
       data->viscous_fraction = viscous_fraction;
+      if(ogden_alpha != 0.0)
+      {
+        data->ogden_mu    = {shear_modulus};
+        data->ogden_alpha = {ogden_alpha};
+      }
       // relaxation time in units of the load factor
       data->relaxation_time = relaxation_time / load_duration;
       this->material_descriptor->insert(Pair(0, data));
@@ -1197,6 +1206,7 @@ private:
   double       youngs_modulus = 1.0;
   double       poissons_ratio = 0.3;
   double       viscous_fraction = 0.0;
+  double       ogden_alpha      = 0.0;
   double       relaxation_time  = 1.0;
   double       load_duration    = 1.0;
 

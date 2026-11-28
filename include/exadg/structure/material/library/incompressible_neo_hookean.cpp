@@ -27,6 +27,55 @@ namespace ExaDG
 {
 namespace Structure
 {
+namespace
+{
+/*
+ * Isochoric second Piola-Kirchhoff stress of the Ogden model in plane strain (lambda_3 = 1) for the
+ * displacement gradient H (2 x 2): S = sum_i tau_i / lambda_i^2 N_i (x) N_i with the principal
+ * Kirchhoff stresses tau_i = sum_p mu_p 2 / alpha_p (lambda_bar_i^alpha_p - 1/3 sum_k
+ * lambda_bar_k^alpha_p).
+ */
+dealii::Tensor<2, 2>
+ogden_stress_plane_strain(dealii::Tensor<2, 2> const & H,
+                          std::vector<double> const &  mu,
+                          std::vector<double> const &  alpha)
+{
+  dealii::Tensor<2, 2> F = H;
+  F[0][0] += 1.0;
+  F[1][1] += 1.0;
+  dealii::Tensor<2, 2> const C = transpose(F) * F;
+  double const               J = determinant(F);
+  double const               m = 0.5 * (C[0][0] + C[1][1]);
+  double const               r = std::sqrt(0.25 * (C[0][0] - C[1][1]) * (C[0][0] - C[1][1]) +
+                             C[0][1] * C[0][1]);
+  double const               e1 = m + r, e2 = m - r; // squared principal stretches
+  double const               Jm = std::pow(J, -1.0 / 3.0);
+  std::array<double, 3> const lb = {{Jm * std::sqrt(e1), Jm * std::sqrt(e2), Jm}};
+  std::array<double, 2>       tau = {{0.0, 0.0}};
+  for(unsigned int p = 0; p < mu.size(); ++p)
+  {
+    std::array<double, 3> a;
+    for(unsigned int i = 0; i < 3; ++i)
+      a[i] = std::pow(lb[i], alpha[p]);
+    double const mean = (a[0] + a[1] + a[2]) / 3.0;
+    for(unsigned int i = 0; i < 2; ++i)
+      tau[i] += 2.0 * mu[p] / alpha[p] * (a[i] - mean);
+  }
+  double const         s1 = tau[0] / e1, s2 = tau[1] / e2;
+  dealii::Tensor<2, 2> S;
+  S[0][0] = S[1][1] = s2;
+  // S = s2 I + (s1 - s2) / (e1 - e2) (C - e2 I) (equal eigenvalues: s1 = s2, isotropic)
+  if(e1 - e2 > 1e-12 * (e1 + e2))
+  {
+    double const ratio = (s1 - s2) / (e1 - e2);
+    for(unsigned int i = 0; i < 2; ++i)
+      for(unsigned int j = 0; j < 2; ++j)
+        S[i][j] += ratio * (C[i][j] - (i == j ? e2 : 0.0));
+  }
+  return S;
+}
+} // namespace
+
 template<int dim, typename Number>
 IncompressibleNeoHookean<dim, Number>::IncompressibleNeoHookean(
   dealii::MatrixFree<dim, Number> const &   matrix_free,
@@ -40,6 +89,11 @@ IncompressibleNeoHookean<dim, Number>::IncompressibleNeoHookean(
     viscous(data.viscous_fraction > 0.0),
     n_q_points(matrix_free.get_n_q_points(quad_index))
 {
+  AssertThrow(data.ogden_mu.empty() or
+                (dim == 2 and data.type_two_dim == Type2D::PlaneStrain and
+                 data.ogden_mu.size() == data.ogden_alpha.size()),
+              dealii::ExcMessage("Ogden model: 2d plane strain, as many mu_p as alpha_p."));
+
   if(viscous)
   {
     AssertThrow(data.viscous_fraction < 1.0 and data.relaxation_time > 0.0,
@@ -125,6 +179,23 @@ IncompressibleNeoHookean<dim, Number>::stress_parts(tensor const &     gradient_
   S_vol = (data.bulk_modulus * 0.5 * (J * J - 1.0)) * C_inv;
 
   // S_iso, isochoric term.
+  if(not data.ogden_mu.empty())
+  {
+    if constexpr(dim == 2)
+      for(unsigned int v = 0; v < dealii::VectorizedArray<Number>::size(); ++v)
+      {
+        dealii::Tensor<2, 2> H;
+        for(unsigned int i = 0; i < 2; ++i)
+          for(unsigned int j = 0; j < 2; ++j)
+            H[i][j] = gradient_displacement[i][j][v];
+        dealii::Tensor<2, 2> const S =
+          ogden_stress_plane_strain(H, data.ogden_mu, data.ogden_alpha);
+        for(unsigned int i = 0; i < 2; ++i)
+          for(unsigned int j = i; j < 2; ++j)
+            S_iso[i][j][v] = S[i][j];
+      }
+    return;
+  }
   S_iso = (shear_modulus_stored * pow(J, static_cast<Number>(-2.0 * one_third))) *
           add_identity<dim, Number>((-one_third * trace_C) * C_inv);
 }
@@ -224,6 +295,30 @@ IncompressibleNeoHookean<dim, Number>::second_piola_kirchhoff_stress_displacemen
   // tangent)
   Number const iso_factor =
     viscous ? (1.0 - data.viscous_fraction) + data.viscous_fraction * xi : 1.0;
+  if(not data.ogden_mu.empty())
+  {
+    if constexpr(dim == 2)
+      for(unsigned int v = 0; v < dealii::VectorizedArray<Number>::size(); ++v)
+      {
+        dealii::Tensor<2, 2> H, dH;
+        for(unsigned int i = 0; i < 2; ++i)
+          for(unsigned int j = 0; j < 2; ++j)
+          {
+            H[i][j]  = deformation_gradient[i][j][v] - (i == j ? 1.0 : 0.0);
+            dH[i][j] = gradient_increment[i][j][v];
+          }
+        double const norm = dH.norm();
+        if(norm == 0.0)
+          continue;
+        double const               h  = 1e-6 / norm;
+        dealii::Tensor<2, 2> const Sp = ogden_stress_plane_strain(H + h * dH, data.ogden_mu, data.ogden_alpha);
+        dealii::Tensor<2, 2> const Sm = ogden_stress_plane_strain(H - h * dH, data.ogden_mu, data.ogden_alpha);
+        for(unsigned int i = 0; i < 2; ++i)
+          for(unsigned int j = i; j < 2; ++j)
+            Dd_S[i][j][v] += iso_factor * (Sp[i][j] - Sm[i][j]) / (2.0 * h);
+      }
+    return Dd_S;
+  }
   Dd_S +=
     (iso_factor * shear_modulus_stored) * one_third *
     pow(J, static_cast<Number>(-2.0 * one_third)) *

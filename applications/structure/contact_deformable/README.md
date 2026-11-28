@@ -716,3 +716,26 @@ The mid-section of the long tube behaves like the plane-strain ring (differences
 monotonically rising section response does not localize, so three-dimensional effects do not
 explain the plateau of the experiment (L = 2 is coarse: in 2d P_c drops from 4.30 to 3.88 at
 L = 5, the comparison 3d / 2d is on the same mesh).
+
+## Constitutive law: one-term Ogden (measured 2026-11-29)
+
+`IncompressibleNeoHookeanData::ogden_mu / ogden_alpha` (application `OgdenAlpha`, 2d plane strain):
+Ogden isochoric part Psi_iso = sum_p 2 mu_p / alpha_p^2 (sum_i lambda_bar_i^alpha_p - 3) with the
+same volumetric and viscous parts, tangent of the isochoric part by central finite differences.
+Checks: alpha = 2 reproduces the neo-Hookean model within 1e-13 over the whole load path; Newton's
+method converges quadratically close to the solution. No published Ogden fit of a Silastic-type
+silicone including compression data was found, so the exponent was varied with the initial shear
+modulus of the paper (L = 4, -p_TM / P_K):
+
+| tube | model | A_b | P_b | A_c | P_c | P_c / P_b |
+|---|---|---|---|---|---|---|
+| thinner | experiment | 0.940 | 3.01 | 0.173 | 3.32 | 1.10 |
+| | alpha = 1 / 1.3 / 2 / 3 / 5 | 0.940-0.942 | 2.76-2.82 | 0.205-0.207 | 3.85 / 3.87 / 3.90 / 3.97 / 4.17 | 1.37-1.51 |
+| thicker | experiment | 0.900 | 2.73 | 0.160 | 2.76 | 1.01 |
+| | alpha = 1 / 1.3 / 2 / 3 / 5 | 0.890-0.891 | 2.84-2.88 | 0.174-0.177 | 3.42 / 3.42 / 3.48 / 3.54 / 3.75 | 1.19-1.32 |
+
+The hyperelastic law changes the contact pressure by -2 ... +8 % but not the rising postbuckling
+branch. Causes excluded for the almost neutral plateau of the experiment: discretization,
+ovality, Poisson's ratio, viscoelasticity with the measured creep time, finite length and
+clamped ends (3d), one-term Ogden law. Remaining candidate: stress softening of the cycled
+silicone in the hinges (Mullins effect), which would require unmeasured parameters.
