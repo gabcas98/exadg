@@ -276,6 +276,43 @@ public:
   }
 };
 
+/*
+ * Active strain gamma_1(X) = gamma_max exp(-z^2 / (2 sigma^2)) (3d, contraction band centered at
+ * the mid-plane z = 0), gamma_max (2d).
+ */
+template<int dim>
+class GaussianActivation : public dealii::Function<dim>
+{
+public:
+  GaussianActivation(double const gamma_max,
+                     double const sigma,
+                     double const layer_radius,
+                     double const layer_width)
+    : dealii::Function<dim>(1),
+      gamma_max(gamma_max),
+      sigma(sigma),
+      layer_radius(layer_radius),
+      layer_width(layer_width)
+  {
+  }
+
+  double
+  value(dealii::Point<dim> const & p, unsigned int const component = 0) const final
+  {
+    (void)component;
+    // active (muscle) layer r > layer_radius: smoothed Heaviside of width layer_width
+    double layer = 1.0;
+    if(layer_radius > 0.0)
+      layer = 0.5 * (1.0 + std::tanh((std::hypot(p[0], p[1]) - layer_radius) / layer_width));
+    if(dim == 3)
+      return layer * gamma_max * std::exp(-p[dim - 1] * p[dim - 1] / (2.0 * sigma * sigma));
+    return layer * gamma_max;
+  }
+
+private:
+  double const gamma_max, sigma, layer_radius, layer_width;
+};
+
 // point (x, y) in 2d, (x, y, 0) in 3d
 template<int dim>
 dealii::Point<dim>
@@ -484,6 +521,8 @@ public:
       prm.add_parameter("RingCells", ring_cells, "CrushedRing: coarse cells per quarter.");
       prm.add_parameter("Crush", crush, "CrushedRing: total approach of the plates.");
       prm.add_parameter("Pressure", pressure, "PressurizedRing: final external pressure.");
+      prm.add_parameter("FoldNumber", fold_number, "Folded lumen: number of folds n (even).");
+      prm.add_parameter("FoldAmplitude", fold_amplitude, "Folded lumen: relative amplitude a.");
       prm.add_parameter("TubeLength", tube_length, "3d tube: half length (z in [0, TubeLength]).");
       prm.add_parameter("AxialCells", axial_cells, "3d tube: coarse cells along z.");
       prm.add_parameter("TubeEnd", tube_end, "3d tube: Clamped or Sliding (u_z = 0) end.");
@@ -511,6 +550,13 @@ public:
                         "Neo-Hookean: relaxing fraction gamma of the shear modulus (Maxwell element, "
                         "long-term shear modulus (1 - gamma) mu).");
       prm.add_parameter("RelaxationTime", relaxation_time, "Neo-Hookean: relaxation time tau.");
+      prm.add_parameter("ActiveStrain",
+                        active_strain_max,
+                        "Neo-Hookean: maximum circumferential active strain gamma at load factor 1.");
+      prm.add_parameter("ActiveWidth", active_width, "3d: width sigma of the Gaussian band.");
+      prm.add_parameter("ActiveLayerRadius",
+                        active_layer_radius,
+                        "Active strain only for r > this radius (outer muscle layer; 0: all).");
       prm.add_parameter("OgdenAlpha",
                         ogden_alpha,
                         "Neo-Hookean material: one-term Ogden isochoric part with this exponent "
@@ -747,6 +793,8 @@ private:
           if(global_refinements > 0)
             tria.refine_global(global_refinements);
           double const delta = ring_imperfection;
+          auto const   folds = [this](dealii::Point<dim> const & x) { return fold_map(x); };
+          dealii::GridTools::transform(folds, tria);
           dealii::GridTools::transform(
             [delta](dealii::Point<dim> const & x) {
               dealii::Point<dim> y = x;
@@ -800,6 +848,8 @@ private:
             // elliptic imperfection (after the refinement, the manifold is not used afterwards
             // since the mapping is linear)
             double const delta = ring_imperfection;
+            dealii::GridTools::transform([this](dealii::Point<dim> const & x) { return fold_map(x); },
+                                         tria);
             dealii::GridTools::transform(
               [delta](dealii::Point<dim> const & x) {
                 return point_xy<dim>(x[0] * (1.0 + delta), x[1] * (1.0 - delta));
@@ -967,7 +1017,9 @@ private:
         // u_y = 0 at the inner side point (zero by symmetry): suppresses the rigid translation
         if(dim == 2 or tube_end != TubeEnd::Clamped)
           bc.point_constraints.push_back(
-            {point_xy<dim>(ring_inner_radius * (1.0 + ring_imperfection), 0.0), mask_y});
+            {point_xy<dim>(fold_map(point_xy<dim>(ring_inner_radius, 0.0))[0] * (1.0 + ring_imperfection),
+                           0.0),
+             mask_y});
         bc.neumann_bc.insert(pair(20, new dealii::Functions::ZeroFunction<dim>(dim)));
         bc.deformable_contact_pairs.push_back({20, 20});
       }
@@ -1096,6 +1148,12 @@ private:
                                                         bulk_modulus,
                                                         Type2D::PlaneStrain);
       data->viscous_fraction = viscous_fraction;
+      if(active_strain_max > 0.0)
+        data->active_strain =
+          std::make_shared<GaussianActivation<dim>>(active_strain_max,
+                                                    active_width,
+                                                    active_layer_radius,
+                                                    0.02 * (1.0 - ring_inner_radius));
       if(ogden_alpha != 0.0)
       {
         data->ogden_mu    = {shear_modulus};
@@ -1144,7 +1202,7 @@ private:
       // outer side point
       double const                    delta = ring_imperfection;
       std::vector<dealii::Point<dim>> points = {
-        point_xy<dim>(0.0, ring_inner_radius * (1.0 - delta)),
+        point_xy<dim>(0.0, fold_map(point_xy<dim>(0.0, ring_inner_radius))[1] * (1.0 - delta)),
         point_xy<dim>(0.0, 1.0 - delta),
         point_xy<dim>(1.0 + delta, 0.0)};
       return std::make_shared<RingPostProcessor<dim, Number>>(
@@ -1161,6 +1219,28 @@ private:
       new PostProcessor<dim, Number>(pp_data, this->mpi_comm));
 
     return post;
+  }
+
+  /*
+   * Folded lumen (PressurizedRing): radius r -> r + a R_i cos(n theta) (1 - (r - R_i) / (1 - R_i))
+   * (n folds of the inner surface with amplitude a, vanishing at the outer surface r = 1; theta
+   * measured from the x-axis, n even for the symmetry of the half ring).
+   */
+  dealii::Point<dim>
+  fold_map(dealii::Point<dim> const & x) const
+  {
+    if(fold_amplitude == 0.0)
+      return x;
+    double const r = std::hypot(x[0], x[1]);
+    if(r == 0.0)
+      return x;
+    double const theta = std::atan2(x[1], x[0]);
+    double const w     = std::max(0.0, 1.0 - (r - ring_inner_radius) / (1.0 - ring_inner_radius));
+    double const r_new = r + fold_amplitude * ring_inner_radius * std::cos(fold_number * theta) * w;
+    dealii::Point<dim> y = x;
+    y[0]                 = x[0] * r_new / r;
+    y[1]                 = x[1] * r_new / r;
+    return y;
   }
 
   // contact with analytic rigid obstacles / between deformable surfaces
@@ -1188,6 +1268,8 @@ private:
   double       pressure          = 0.0;
   double       ring_imperfection = 0.0;
   double       tube_length       = 1.0;
+  unsigned int fold_number       = 8;
+  double       fold_amplitude    = 0.0;
   unsigned int axial_cells       = 4;
   TubeEnd      tube_end          = TubeEnd::Clamped;
   SlotSurfaces slot_surfaces     = SlotSurfaces::SelfContact;
@@ -1207,6 +1289,9 @@ private:
   double       poissons_ratio = 0.3;
   double       viscous_fraction = 0.0;
   double       ogden_alpha      = 0.0;
+  double       active_strain_max = 0.0;
+  double       active_width      = 1.0;
+  double       active_layer_radius = 0.0;
   double       relaxation_time  = 1.0;
   double       load_duration    = 1.0;
 

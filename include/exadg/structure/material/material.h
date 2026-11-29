@@ -87,6 +87,13 @@ public:
     (void)time_increment;
   }
 
+  // time (load factor) of the current evaluation (active strain)
+  virtual void
+  set_time(double const time) const
+  {
+    (void)time;
+  }
+
   virtual void
   update_history(tensor const &     gradient_displacement,
                  unsigned int const cell,

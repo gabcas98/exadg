@@ -327,6 +327,7 @@ NonLinearOperator<dim, Number>::set_previous_solution(VectorType const & displac
       this->material_handler.reinit(*this->matrix_free, cell);
       auto const material = this->material_handler.get_material();
       material->set_time_increment(time - time_previous);
+      material->set_time(time);
       integrator.gather_evaluate(src, dealii::EvaluationFlags::gradients);
       for(unsigned int q = 0; q < integrator.n_q_points; ++q)
         material->update_history(integrator.get_gradient(q), cell, q);
@@ -813,6 +814,7 @@ NonLinearOperator<dim, Number>::reinit_cell_nonlinear(IntegratorCell &   integra
   this->material_handler.reinit(*this->matrix_free, cell);
   // viscoelasticity: time increment with respect to the last converged state
   this->material_handler.get_material()->set_time_increment(this->time - time_previous);
+  this->material_handler.get_material()->set_time(this->time);
 }
 
 template<int dim, typename Number>
@@ -1091,6 +1093,7 @@ NonLinearOperator<dim, Number>::reinit_cell_derived(IntegratorCell &   integrato
 {
   Base::reinit_cell_derived(integrator, cell);
   this->material_handler.get_material()->set_time_increment(this->time - time_previous);
+  this->material_handler.get_material()->set_time(this->time);
 
   integrator_lin->reinit(cell);
 

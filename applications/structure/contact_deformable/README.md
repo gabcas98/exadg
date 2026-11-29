@@ -739,3 +739,45 @@ branch. Causes excluded for the almost neutral plateau of the experiment: discre
 ovality, Poisson's ratio, viscoelasticity with the measured creep time, finite length and
 clamped ends (3d), one-term Ogden law. Remaining candidate: stress softening of the cycled
 silicone in the hinges (Mullins effect), which would require unmeasured parameters.
+
+## Active strain and the folded lumen: mechanical analogue of Djoumessi et al. (measured 2026-11-29)
+
+Reference: R. T. Djoumessi, C. Miller, N. D. Nagahawatte, M. Paggi, L. K. Cheng, A. Gizzi,
+Intestinal peristalsis and wrinkling: a novel paradigm, arXiv:2607.29204 (2026): electromechanical
+hollow cylinder (outer diameter 3 cm, wall 0.3 cm, length 20 cm, one end clamped), active-strain
+contraction with a Gaussian profile in z (sigma_z = 1.2 cm), internal self-contact of the lumen. The
+paper gives no numbers on the contact; it states that an axisymmetric smooth lumen does not occlude
+completely and that the folded mucosa closes by self-contact. Here the purely mechanical analogue
+(no electrophysiology, no fibres) checks these qualitative statements.
+
+Implementation (`IncompressibleNeoHookeanData::active_strain`, a function gamma(X, t)):
+F = F_e F_a, F_a = I - gamma f (x) f with the circumferential direction f, S = J_a F_a^-1 S_e F_a^-T,
+combined with the viscous and Ogden options, available on the multigrid levels. Application
+parameters: `ActiveStrain` (gamma_max, linear in the load factor), `ActiveWidth` (sigma_z, 3d),
+`ActiveLayerRadius` (only r > r_l contracts, tanh-smoothed: outer muscle layer), `FoldNumber`,
+`FoldAmplitude` (folded lumen r -> r + a R_i cos(n theta) (1 - (r - R_i) / (1 - R_i))). Check: thin
+ring, gamma = 0.2: lumen area 0.632 vs. (1 - gamma)^2 = 0.640 of the thin-ring estimate.
+
+With the half model the folds must be phased such that a crest (not a crypt) lies on the symmetry
+plane x = 0 (a < 0 for n = 8): a crypt on the symmetry plane has only one of its walls in the
+model, and that wall crosses the symmetry plane without contact (occlusion > 100 %).
+
+Results (R_o = 1, R_i = 0.8, nu = 0.45, gamma_max = 0.5, n = 8, a = -0.15, augmented Lagrangian,
+occlusion 1 - A/A_0 in the mid-plane):
+
+| model | gamma = 0.1 | 0.2 | 0.3 | 0.4 | 0.5 | self-contact |
+|---|---|---|---|---|---|---|
+| 3d, smooth lumen, whole wall active | | | | | 80 % | no |
+| 2d, smooth lumen, layer r > 0.9 active | | 18 % | | 37 % | 43 % | no |
+| 2d, folded lumen, layer r > 0.9, L = 4 | 21 % | 43 % | 63 % | 82 % | 87 % | from gamma = 0.40, 64 points |
+| 3d tube (L = 10/1.5, clamped, sigma_z = 1.2/1.5), folded, layer, L = 2 | 19 % | 36 % | 53 % | 68 % | 81 % | no (crypts not resolved) |
+| same, L = 3 (49152 cells, 8 ranks, 597 s) | 19 % | 39 % | 57 % | 73 % | 86 % | from gamma = 0.475, 48 points |
+
+Smooth lumen: partial occlusion without contact. Folded lumen with the active outer layer: the folds
+turn into crypts that close into slits with the walls in self-contact, the central lumen stays open
+(star shape, about 14 % of the initial area): occlusion about 85 %, not complete, as stated in the
+paper. In 3d the non-activated parts of the tube and the clamped end delay the contact. No load
+step reductions, max. penetration 1.5e-7 (5e-6 of the wall thickness).
+
+Test `folded_lumen_active_strain` (2d, L = 3, 2 s): self-contact of the crypts at gamma = 0.5,
+identical results with 3 MPI ranks.

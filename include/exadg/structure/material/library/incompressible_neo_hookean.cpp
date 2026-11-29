@@ -87,12 +87,47 @@ IncompressibleNeoHookean<dim, Number>::IncompressibleNeoHookean(
     data(data),
     shear_modulus_is_variable(data.shear_modulus_function != nullptr),
     viscous(data.viscous_fraction > 0.0),
+    active(data.active_strain != nullptr),
     n_q_points(matrix_free.get_n_q_points(quad_index))
 {
   AssertThrow(data.ogden_mu.empty() or
                 (dim == 2 and data.type_two_dim == Type2D::PlaneStrain and
                  data.ogden_mu.size() == data.ogden_alpha.size()),
               dealii::ExcMessage("Ogden model: 2d plane strain, as many mu_p as alpha_p."));
+
+  if(active)
+  {
+    // gamma_1(X) and f (x) f at all quadrature points
+    IntegratorCell integrator(matrix_free, dof_index, quad_index);
+    active_profile.resize(matrix_free.n_cell_batches() * n_q_points);
+    active_ff.resize(matrix_free.n_cell_batches() * n_q_points);
+    for(unsigned int cell = 0; cell < matrix_free.n_cell_batches(); ++cell)
+    {
+      integrator.reinit(cell);
+      for(unsigned int q = 0; q < n_q_points; ++q)
+      {
+        auto const   X     = integrator.quadrature_point(q);
+        unsigned int index = cell * n_q_points + q;
+        for(unsigned int v = 0; v < dealii::VectorizedArray<Number>::size(); ++v)
+        {
+          dealii::Point<dim> p;
+          for(unsigned int d = 0; d < dim; ++d)
+            p[d] = X[d][v];
+          active_profile[index][v] = data.active_strain->value(p);
+          double const r           = std::hypot(p[0], p[1]);
+          dealii::Tensor<1, dim> f;
+          if(r > 0.0)
+          {
+            f[0] = -p[1] / r;
+            f[1] = p[0] / r;
+          }
+          for(unsigned int i = 0; i < dim; ++i)
+            for(unsigned int j = 0; j < dim; ++j)
+              active_ff[index][i][j][v] = f[i] * f[j];
+        }
+      }
+    }
+  }
 
   if(viscous)
   {
@@ -201,11 +236,55 @@ IncompressibleNeoHookean<dim, Number>::stress_parts(tensor const &     gradient_
 }
 
 template<int dim, typename Number>
+void
+IncompressibleNeoHookean<dim, Number>::set_time(double const time) const
+{
+  active_time = time;
+}
+
+template<int dim, typename Number>
+void
+IncompressibleNeoHookean<dim, Number>::active_part(unsigned int const cell,
+                                                   unsigned int const q,
+                                                   scalar &           gamma,
+                                                   tensor &           F_a_inv) const
+{
+  unsigned int const index = cell * n_q_points + q;
+  gamma                    = active_time * active_profile[index];
+  F_a_inv                  = (gamma / (1.0 - gamma)) * active_ff[index];
+  for(unsigned int d = 0; d < dim; ++d)
+    F_a_inv[d][d] += 1.0;
+}
+
+template<int dim, typename Number>
 typename IncompressibleNeoHookean<dim, Number>::symmetric_tensor
 IncompressibleNeoHookean<dim, Number>::second_piola_kirchhoff_stress(
   tensor const &     gradient_displacement,
   unsigned int const cell,
   unsigned int const q) const
+{
+  if(not active)
+    return elastic_stress(gradient_displacement, cell, q);
+
+  // S = J_a F_a^-1 S_e(F F_a^-1) F_a^-T
+  scalar gamma;
+  tensor A;
+  active_part(cell, q, gamma, A);
+  tensor F = gradient_displacement;
+  for(unsigned int d = 0; d < dim; ++d)
+    F[d][d] += 1.0;
+  tensor H_e = F * A;
+  for(unsigned int d = 0; d < dim; ++d)
+    H_e[d][d] -= 1.0;
+  tensor const S = (1.0 - gamma) * (A * tensor(elastic_stress(H_e, cell, q)) * A);
+  return symmetrize(S);
+}
+
+template<int dim, typename Number>
+typename IncompressibleNeoHookean<dim, Number>::symmetric_tensor
+IncompressibleNeoHookean<dim, Number>::elastic_stress(tensor const &     gradient_displacement,
+                                                      unsigned int const cell,
+                                                      unsigned int const q) const
 {
   symmetric_tensor S_vol, S_iso;
   stress_parts(gradient_displacement, cell, q, S_vol, S_iso);
@@ -249,8 +328,20 @@ IncompressibleNeoHookean<dim, Number>::update_history(tensor const &     gradien
   if(not viscous or Q_history.empty())
     return;
 
+  tensor H_e = gradient_displacement;
+  if(active)
+  {
+    scalar gamma_a;
+    tensor A;
+    active_part(cell, q, gamma_a, A);
+    for(unsigned int d = 0; d < dim; ++d)
+      H_e[d][d] += 1.0;
+    H_e = H_e * A;
+    for(unsigned int d = 0; d < dim; ++d)
+      H_e[d][d] -= 1.0;
+  }
   symmetric_tensor S_vol, S_iso;
-  stress_parts(gradient_displacement, cell, q, S_vol, S_iso);
+  stress_parts(H_e, cell, q, S_vol, S_iso);
 
   Number const       gamma = data.viscous_fraction;
   unsigned int const index = cell * n_q_points + q;
@@ -262,6 +353,28 @@ IncompressibleNeoHookean<dim, Number>::update_history(tensor const &     gradien
 template<int dim, typename Number>
 typename IncompressibleNeoHookean<dim, Number>::symmetric_tensor
 IncompressibleNeoHookean<dim, Number>::second_piola_kirchhoff_stress_displacement_derivative(
+  tensor const &     gradient_increment,
+  tensor const &     deformation_gradient,
+  unsigned int const cell,
+  unsigned int const q) const
+{
+  if(not active)
+    return elastic_stress_derivative(gradient_increment, deformation_gradient, cell, q);
+
+  // dS = J_a F_a^-1 dS_e(dF F_a^-1; F F_a^-1) F_a^-T
+  scalar gamma;
+  tensor A;
+  active_part(cell, q, gamma, A);
+  tensor const dS =
+    (1.0 - gamma) *
+    (A * tensor(elastic_stress_derivative(gradient_increment * A, deformation_gradient * A, cell, q)) *
+     A);
+  return symmetrize(dS);
+}
+
+template<int dim, typename Number>
+typename IncompressibleNeoHookean<dim, Number>::symmetric_tensor
+IncompressibleNeoHookean<dim, Number>::elastic_stress_derivative(
   tensor const &     gradient_increment,
   tensor const &     deformation_gradient,
   unsigned int const cell,

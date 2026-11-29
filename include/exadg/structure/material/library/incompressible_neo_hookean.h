@@ -73,6 +73,13 @@ struct IncompressibleNeoHookeanData : public MaterialData
   // modulus is sum_p mu_p (one term with alpha = 2: neo-Hookean with mu = mu_1). The tangent of the
   // isochoric part is computed by central finite differences of the stress.
   std::vector<double> ogden_mu, ogden_alpha;
+
+  // active strain (Ambrosi, Nobile et al.): F = F_e F_a, F_a = I - gamma f (x) f with the
+  // circumferential unit vector f = e_z x X / |e_z x X| (around the origin in 2d, around the
+  // z-axis in 3d) and gamma = t gamma_1(X) (time or load factor t, gamma_1 given by this function
+  // of the reference position, gamma < 1). The strain energy is evaluated with F_e (all options
+  // above), S = J_a F_a^-1 S_e F_a^-T with J_a = 1 - gamma.
+  std::shared_ptr<dealii::Function<dim>> active_strain;
 };
 
 template<int dim, typename Number>
@@ -136,6 +143,9 @@ public:
   has_history() const final;
 
   void
+  set_time(double const time) const final;
+
+  void
   set_time_increment(double const time_increment) const final;
 
   void
@@ -144,6 +154,28 @@ public:
                  unsigned int const q) const final;
 
 private:
+  // stress and its derivative of the elastic part (displacement gradient H_e = F_e - I)
+  symmetric_tensor
+  elastic_stress(tensor const & H_e, unsigned int const cell, unsigned int const q) const;
+
+  symmetric_tensor
+  elastic_stress_derivative(tensor const &     dH_e,
+                            tensor const &     F_e,
+                            unsigned int const cell,
+                            unsigned int const q) const;
+
+  // active strain: gamma and F_a^-1 = I + gamma / (1 - gamma) f (x) f at a quadrature point
+  void
+  active_part(unsigned int const cell,
+              unsigned int const q,
+              scalar &           gamma,
+              tensor &           F_a_inv) const;
+
+  bool                        active;
+  mutable double              active_time = 0.0;
+  std::vector<scalar>         active_profile;
+  std::vector<tensor>         active_ff;
+
   // isochoric stress of the full shear modulus and volumetric stress
   void
   stress_parts(tensor const &     gradient_displacement,
