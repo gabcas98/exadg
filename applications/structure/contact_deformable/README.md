@@ -746,9 +746,11 @@ Reference: R. T. Djoumessi, C. Miller, N. D. Nagahawatte, M. Paggi, L. K. Cheng,
 Intestinal peristalsis and wrinkling: a novel paradigm, arXiv:2607.29204 (2026): electromechanical
 hollow cylinder (outer diameter 3 cm, wall 0.3 cm, length 20 cm, one end clamped), active-strain
 contraction with a Gaussian profile in z (sigma_z = 1.2 cm), internal self-contact of the lumen. The
-paper gives no numbers on the contact; it states that an axisymmetric smooth lumen does not occlude
-completely and that the folded mucosa closes by self-contact. Here the purely mechanical analogue
-(no electrophysiology, no fibres) checks these qualitative statements.
+paper gives no numbers on the contact. Its qualitative statements (Sec. 5.2, Fig. 11): complete
+occlusion cannot be achieved in a perfect cylindrically symmetric geometry; with two luminal folds,
+the folds progressively come into contact, the lumen occludes completely with a figure-eight-shaped
+occlusion pattern. Here the purely mechanical analogue (no electrophysiology, no fibres, prescribed
+gamma, folds along the whole tube instead of localized Gaussian folds) checks these statements.
 
 Implementation (`IncompressibleNeoHookeanData::active_strain`, a function gamma(X, t)):
 F = F_e F_a, F_a = I - gamma f (x) f with the circumferential direction f, S = J_a F_a^-1 S_e F_a^-T,
@@ -762,22 +764,31 @@ With the half model the folds must be phased such that a crest (not a crypt) lie
 plane x = 0 (a < 0 for n = 8): a crypt on the symmetry plane has only one of its walls in the
 model, and that wall crosses the symmetry plane without contact (occlusion > 100 %).
 
-Results (R_o = 1, R_i = 0.8, nu = 0.45, gamma_max = 0.5, n = 8, a = -0.15, augmented Lagrangian,
-occlusion 1 - A/A_0 in the mid-plane):
+Results (R_o = 1, R_i = 0.8, nu = 0.45, gamma_max = 0.5, augmented Lagrangian, occlusion
+1 - A/A_0 in the mid-plane; 3d: TubeLength = 10/1.5, clamped, ActiveWidth = 1.2/1.5, L = 3,
+49152 cells, 8 ranks):
 
 | model | gamma = 0.1 | 0.2 | 0.3 | 0.4 | 0.5 | self-contact |
 |---|---|---|---|---|---|---|
-| 3d, smooth lumen, whole wall active | | | | | 80 % | no |
+| 3d, smooth lumen, whole wall active (L = 2) | | | | | 80 % | no |
 | 2d, smooth lumen, layer r > 0.9 active | | 18 % | | 37 % | 43 % | no |
-| 2d, folded lumen, layer r > 0.9, L = 4 | 21 % | 43 % | 63 % | 82 % | 87 % | from gamma = 0.40, 64 points |
-| 3d tube (L = 10/1.5, clamped, sigma_z = 1.2/1.5), folded, layer, L = 2 | 19 % | 36 % | 53 % | 68 % | 81 % | no (crypts not resolved) |
-| same, L = 3 (49152 cells, 8 ranks, 597 s) | 19 % | 39 % | 57 % | 73 % | 86 % | from gamma = 0.475, 48 points |
+| 3d, smooth lumen, layer r > 0.9 (428 s) | 11 % | 21 % | 30 % | 38 % | 46 % | no |
+| 2d, 8 folds (a = -0.15), layer, L = 4 | 21 % | 43 % | 63 % | 82 % | 87 % | from gamma = 0.40 |
+| 3d, 8 folds, layer, L = 2 | 19 % | 36 % | 53 % | 68 % | 81 % | no (crypts not resolved) |
+| 3d, 8 folds, layer (597 s) | 19 % | 39 % | 57 % | 73 % | 86 % | from gamma = 0.475, 48 points |
+| 2d, 2 folds (a = 0.15), layer, L = 4 | 37 % | 88 % | 90 % | 93 % | 96 % | from gamma = 0.20 |
+| 3d, 2 folds (a = 0.15), layer (1080 s) | 24 % | 56 % | 86 % | 94 % | 97 % | from gamma = 0.325, 216 points |
 
-Smooth lumen: partial occlusion without contact. Folded lumen with the active outer layer: the folds
+Smooth lumen: partial occlusion without contact, as stated in the paper. Eight folds: the folds
 turn into crypts that close into slits with the walls in self-contact, the central lumen stays open
-(star shape, about 14 % of the initial area): occlusion about 85 %, not complete, as stated in the
-paper. In 3d the non-activated parts of the tube and the clamped end delay the contact. No load
-step reductions, max. penetration 1.5e-7 (5e-6 of the wall thickness).
+(star shape, about 14 % of the initial area). Two folds (the configuration of the paper): the
+section flattens, the two folds come into contact in the centre and the lumen closes except for two
+small lateral channels at the hinges (figure-eight-like pattern), 97 % occlusion at gamma = 0.5:
+near-complete, the residual channels are set by the bending stiffness of the hinges. In 3d the
+non-activated parts of the tube and the clamped end delay the contact. No load step reductions,
+max. penetration below 1e-6 of the outer radius. With a = 0.3 the folded mesh is too distorted (the
+load step stalls). Video: `doc/structure_contact/tube_two_folds_self_contact.mp4`
+(`video/tube_movie.py`).
 
 Test `folded_lumen_active_strain` (2d, L = 3, 2 s): self-contact of the crypts at gamma = 0.5,
 identical results with 3 MPI ranks.
