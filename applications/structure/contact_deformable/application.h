@@ -638,6 +638,17 @@ public:
                         adaptive_load_increment,
                         "Keep a reduced load increment after a failed step, double it after "
                         "steps with at most 6 Newton iterations.");
+      prm.add_parameter("LinearRelTol",
+                        linear_rel_tol,
+                        "Relative tolerance of the linear solver in Newton's method.");
+      prm.add_parameter("LinearMaxIterations",
+                        linear_max_iterations,
+                        "Maximum number of linear iterations (a failed linear solve reduces the "
+                        "load increment).");
+      prm.add_parameter("PreconditionerUpdateNewtonIterations",
+                        preconditioner_update_newton_iterations,
+                        "Update the preconditioner every n Newton iterations (and after every "
+                        "converged load step).");
     }
     prm.leave_subsection();
   }
@@ -713,7 +724,7 @@ private:
       not(deformable_contact_used() and deformable_contact_method == ContactMethod::Nitsche) and
       setup != Setup::PressurizedRing;
     this->param.solver_data =
-      SolverData(1e4, 1.e-14, 1.e-6, symmetric ? LinearSolver::CG : LinearSolver::GMRES, 100);
+      SolverData(linear_max_iterations, 1.e-14, linear_rel_tol, symmetric ? LinearSolver::CG : LinearSolver::GMRES, 100);
     this->param.preconditioner = preconditioner;
     this->param.multigrid_data.coarse_problem.amg_data.ml_data.smoother_type   = amg_smoother.c_str();
     this->param.multigrid_data.coarse_problem.amg_data.ml_data.smoother_sweeps = amg_smoother_sweeps;
@@ -730,7 +741,8 @@ private:
 
     this->param.update_preconditioner                         = true;
     this->param.update_preconditioner_every_time_steps        = 1;
-    this->param.update_preconditioner_every_newton_iterations = 1;
+    this->param.update_preconditioner_every_newton_iterations =
+      preconditioner_update_newton_iterations;
     this->param.update_preconditioner_once_newton_converged   = true;
   }
 
@@ -1322,6 +1334,9 @@ private:
   bool   adaptive_load_increment     = false;
   unsigned int newton_max_iterations = 50;
   double newton_abs_tol              = 1.e-8;
+  double linear_rel_tol              = 1.e-6;
+  unsigned int linear_max_iterations = 10000;
+  unsigned int preconditioner_update_newton_iterations = 1;
 
   Preconditioner preconditioner       = Preconditioner::AMG;
   std::string    amg_smoother         = "ILU";
