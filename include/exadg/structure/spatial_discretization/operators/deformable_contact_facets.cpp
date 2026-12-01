@@ -393,8 +393,8 @@ DeformableContactFacets<dim, Number>::setup(
 
   // contact faces of the locally owned cells (boundary id, orientation, vertex positions and
   // DoFs), replicated on all processes in the order of the processes
-  unsigned int const n_reals = 2 + n_face_vertices * dim, n_dofs = n_face_vertices * dim;
-  std::vector<double>                          local_reals;
+  unsigned int const  n_reals = 2 + n_face_vertices * dim, n_dofs = n_face_vertices * dim;
+  std::vector<double> local_reals;
   std::vector<dealii::types::global_dof_index> local_dofs;
   for(auto const & cell : dof_handler.active_cell_iterators())
   {
@@ -464,7 +464,7 @@ DeformableContactFacets<dim, Number>::setup(
             vertex.dof[d]         = dofs[v * dim + d];
             vertex.constrained[d] = false;
           }
-          face.vertex[v]            = vertices.size();
+          face.vertex[v]              = vertices.size();
           vertex_index[dofs[v * dim]] = vertices.size();
           vertices.push_back(vertex);
         }
@@ -478,7 +478,7 @@ DeformableContactFacets<dim, Number>::setup(
   {
     std::set<dealii::types::global_dof_index> const constrained(constrained_dofs.begin(),
                                                                 constrained_dofs.end());
-    std::vector<unsigned int> flags(vertices.size() * dim, 0);
+    std::vector<unsigned int>                       flags(vertices.size() * dim, 0);
     for(unsigned int a = 0; a < vertices.size(); ++a)
       for(int d = 0; d < dim; ++d)
         flags[a * dim + d] = constrained.count(vertices[a].dof[d]) ? 1 : 0;
@@ -494,8 +494,8 @@ DeformableContactFacets<dim, Number>::setup(
   }
 
   // slave points: Gauss points of the local slave faces
-  unsigned int const              n_q = (data.n_q_points > 0) ? data.n_q_points : fe.degree + 1;
-  dealii::QGauss<dim - 1> const   quadrature(n_q);
+  unsigned int const            n_q = (data.n_q_points > 0) ? data.n_q_points : fe.degree + 1;
+  dealii::QGauss<dim - 1> const quadrature(n_q);
   slave_points.clear();
   slave_faces.clear();
   slave_face_first_point.clear();
@@ -627,7 +627,7 @@ DeformableContactFacets<dim, Number>::face_geometry(Positions const &           
                                                     unsigned int const                  face,
                                                     std::array<double, dim - 1> const & xi,
                                                     dealii::Point<dim> &                position,
-                                                    dealii::Tensor<1, dim> &            normal) const
+                                                    dealii::Tensor<1, dim> & normal) const
 {
   std::array<Vec<dim, double>, n_face_vertices> y;
   for(unsigned int v = 0; v < n_face_vertices; ++v)
@@ -650,7 +650,7 @@ DeformableContactFacets<dim, Number>::face_geometry(Positions const &           
 
 template<int dim, typename Number>
 dealii::Point<dim>
-DeformableContactFacets<dim, Number>::slave_position(Positions const & x,
+DeformableContactFacets<dim, Number>::slave_position(Positions const &  x,
                                                      unsigned int const point) const
 {
   dealii::Point<dim>     p;
@@ -707,7 +707,7 @@ DeformableContactFacets<dim, Number>::project(dealii::Point<dim> const &     x_s
     for(int k = 0; k < dim - 1; ++k)
     {
       // keep the iteration in a neighbourhood of the face
-      xi[k] = std::min(2.0, std::max(-1.0, xi[k]));
+      xi[k]  = std::min(2.0, std::max(-1.0, xi[k]));
       change = std::max(change, std::abs(xi[k] - old[k]));
     }
     if(change < 1e-13)
@@ -741,9 +741,9 @@ DeformableContactFacets<dim, Number>::project(dealii::Point<dim> const &     x_s
 
 template<int dim, typename Number>
 typename DeformableContactFacets<dim, Number>::Projection
-DeformableContactFacets<dim, Number>::query(Positions const & x,
+DeformableContactFacets<dim, Number>::query(Positions const &  x,
                                             unsigned int const point,
-                                            bool const        exhaustive) const
+                                            bool const         exhaustive) const
 {
   ++stats.n_queries;
   SlavePoint const &     sp = slave_points[point];
@@ -813,7 +813,7 @@ DeformableContactFacets<dim, Number>::build_list(Positions const & x) const
     h_max = std::max(h_max, hi[f].distance(lo[f]));
   }
   // master faces in a uniform grid of bins (size: maximum reach)
-  double const bin = data.radius + delta + tau * (h_max + delta) + h_max;
+  double const       bin    = data.radius + delta + tau * (h_max + delta) + h_max;
   dealii::Point<dim> origin = lo.empty() ? dealii::Point<dim>() : lo[0];
   for(unsigned int f = 0; f < faces.size(); ++f)
     for(int d = 0; d < dim; ++d)
@@ -829,7 +829,7 @@ DeformableContactFacets<dim, Number>::build_list(Positions const & x) const
   for(unsigned int p = 0; p < pair_master_faces.size(); ++p)
     for(unsigned int const m : pair_master_faces[p])
     {
-      auto const a = key(lo[m]), b = key(hi[m]);
+      auto const            a = key(lo[m]), b = key(hi[m]);
       std::array<long, dim> k;
       for(k[0] = a[0]; k[0] <= b[0]; ++k[0])
         for(k[1] = a[1]; k[1] <= b[1]; ++k[1])
@@ -858,10 +858,10 @@ DeformableContactFacets<dim, Number>::build_list(Positions const & x) const
       qlo[d] -= reach;
       qhi[d] += reach;
     }
-    auto const          a = key(qlo), b = key(qhi);
+    auto const             a = key(qlo), b = key(qhi);
     std::set<unsigned int> found;
     std::array<long, dim>  k;
-    auto const visit = [&](std::array<long, dim> const & kk) {
+    auto const             visit = [&](std::array<long, dim> const & kk) {
       auto const it = grids[p].find(kk);
       if(it == grids[p].end())
         return;
@@ -955,7 +955,7 @@ DeformableContactFacets<dim, Number>::linearize_point(Positions const &    x,
   Face const &       mf = faces[projection.master];
 
   // local vertices: slave face, then master face (each vertex once)
-  lin.n = 0;
+  lin.n                  = 0;
   auto const local_index = [&](unsigned int const vertex) {
     for(unsigned int k = 0; k < lin.n; ++k)
       if(lin.vertex[k] == vertex)
@@ -968,8 +968,8 @@ DeformableContactFacets<dim, Number>::linearize_point(Positions const &    x,
   std::array<unsigned int, n_face_vertices> slave_local, master_local;
   for(unsigned int v = 0; v < n_face_vertices; ++v)
   {
-    slave_local[v]                   = local_index(sf.vertex[v]);
-    lin.slave_role[slave_local[v]]   = true;
+    slave_local[v]                 = local_index(sf.vertex[v]);
+    lin.slave_role[slave_local[v]] = true;
   }
   for(unsigned int v = 0; v < n_face_vertices; ++v)
   {
@@ -991,10 +991,10 @@ DeformableContactFacets<dim, Number>::linearize_point(Positions const &    x,
   }
 
   // gap as a function of the slave point and the master vertices (Taylor2)
-  typedef Taylor2<N> T;
-  Vec<dim, T>                                xs;
-  std::array<Vec<dim, T>, n_face_vertices>   y;
-  dealii::Point<dim> const                   x_s = slave_position(x, point);
+  typedef Taylor2<N>                       T;
+  Vec<dim, T>                              xs;
+  std::array<Vec<dim, T>, n_face_vertices> y;
+  dealii::Point<dim> const                 x_s = slave_position(x, point);
   for(int d = 0; d < dim; ++d)
   {
     xs[d]      = T(x_s[d]);
@@ -1003,7 +1003,7 @@ DeformableContactFacets<dim, Number>::linearize_point(Positions const &    x,
   for(unsigned int v = 0; v < n_face_vertices; ++v)
     for(int d = 0; d < dim; ++d)
     {
-      y[v][d]                    = T(x[mf.vertex[v]][d]);
+      y[v][d]                      = T(x[mf.vertex[v]][d]);
       y[v][d].g[dim + v * dim + d] = 1.0;
     }
   std::array<T, dim - 1> xi;
@@ -1104,11 +1104,11 @@ DeformableContactFacets<dim, Number>::evaluate_residual_add(VectorType &       d
       if(lambda == 0.0)
         continue;
       // R = - w lambda dg/du with dg = n . (dx_s - dx_m) at the closest point
-      SlavePoint const & sp = slave_points[p];
-      Face const &       sf = faces[sp.face];
-      Face const &       mf = faces[state[p].master];
+      SlavePoint const &                  sp = slave_points[p];
+      Face const &                        sf = faces[sp.face];
+      Face const &                        mf = faces[state[p].master];
       std::array<double, n_face_vertices> Ms, Mm;
-      auto const shape = [](std::array<double, dim - 1> const & e) {
+      auto const                          shape = [](std::array<double, dim - 1> const & e) {
         std::array<double, n_face_vertices> N;
         if constexpr(dim == 2)
           N = {{1.0 - e[0], e[0]}};
@@ -1116,8 +1116,8 @@ DeformableContactFacets<dim, Number>::evaluate_residual_add(VectorType &       d
           N = {{(1 - e[0]) * (1 - e[1]), e[0] * (1 - e[1]), (1 - e[0]) * e[1], e[0] * e[1]}};
         return N;
       };
-      Ms = shape(sp.eta);
-      Mm = shape(state[p].xi);
+      Ms                  = shape(sp.eta);
+      Mm                  = shape(state[p].xi);
       double const factor = -sp.weight * lambda;
       for(unsigned int v = 0; v < n_face_vertices; ++v)
       {
@@ -1183,9 +1183,9 @@ DeformableContactFacets<dim, Number>::apply_jacobian_add(VectorType &       dst_
   VectorType &       dst = begin_write(dst_in);
   for(unsigned int i = 0; i < lin_points.size(); ++i)
   {
-    PointLinearization const & lin = lin_points[i];
-    double const               w   = slave_points[lin_active_points[i]].weight;
-    unsigned int const         n   = lin.n * dim;
+    PointLinearization const &            lin = lin_points[i];
+    double const                          w   = slave_points[lin_active_points[i]].weight;
+    unsigned int const                    n   = lin.n * dim;
     std::array<double, n_local_max * dim> vl{}, out{};
     for(unsigned int k = 0; k < lin.n; ++k)
       for(int d = 0; d < dim; ++d)
@@ -1220,9 +1220,9 @@ DeformableContactFacets<dim, Number>::add_diagonal(VectorType & diagonal_in) con
   VectorType & diagonal = begin_write(diagonal_in);
   for(unsigned int i = 0; i < lin_points.size(); ++i)
   {
-    PointLinearization const & lin = lin_points[i];
-    double const               w   = slave_points[lin_active_points[i]].weight;
-    unsigned int const         n   = lin.n * dim;
+    PointLinearization const &            lin = lin_points[i];
+    double const                          w   = slave_points[lin_active_points[i]].weight;
+    unsigned int const                    n   = lin.n * dim;
     std::array<double, n_local_max * dim> entry{};
     for(unsigned int i2 = 0; i2 < n; ++i2)
     {
@@ -1322,8 +1322,8 @@ DeformableContactFacets<dim, Number>::add_to_matrix(
   // positive semi-definite part w epsilon (dg/du) (x) (dg/du)
   for(unsigned int i = 0; i < lin_points.size(); ++i)
   {
-    PointLinearization const & lin = lin_points[i];
-    double const factor = slave_points[lin_active_points[i]].weight * data.penalty;
+    PointLinearization const & lin    = lin_points[i];
+    double const               factor = slave_points[lin_active_points[i]].weight * data.penalty;
     for(unsigned int k = 0; k < lin.n; ++k)
       for(int c = 0; c < dim; ++c)
       {
@@ -1331,9 +1331,8 @@ DeformableContactFacets<dim, Number>::add_to_matrix(
           continue;
         for(unsigned int l = 0; l < lin.n; ++l)
         {
-          if(not data.preconditioner_coupling and
-             not((lin.slave_role[k] and lin.slave_role[l]) or
-                 (lin.master_role[k] and lin.master_role[l])))
+          if(not data.preconditioner_coupling and not((lin.slave_role[k] and lin.slave_role[l]) or
+                                                      (lin.master_role[k] and lin.master_role[l])))
             continue;
           for(int d = 0; d < dim; ++d)
           {
@@ -1483,7 +1482,8 @@ DeformableContactFacets<dim, Number>::print_statistics(
                                  &s.n_verify_mismatches,
                                  &n_all_slave_points})
       *value = dealii::Utilities::MPI::sum(*value, mpi_comm);
-    for(double * value : {&s.t_build, &s.t_search, &s.t_residual, &s.t_lin, &s.t_vmult, &s.t_matrix})
+    for(double * value :
+        {&s.t_build, &s.t_search, &s.t_residual, &s.t_lin, &s.t_vmult, &s.t_matrix})
       *value = dealii::Utilities::MPI::max(*value, mpi_comm);
   }
   pcout << std::endl
@@ -1492,10 +1492,9 @@ DeformableContactFacets<dim, Number>::print_statistics(
         << (data.verify ? ", verified" : "") << "):" << std::endl
         << "  slave points / faces / vertices = " << n_all_slave_points << " / " << faces.size()
         << " / " << vertices.size() << std::endl
-        << std::scientific << std::setprecision(4)
-        << "  list builds " << s.n_builds << " (" << s.t_build << " s), queries " << s.n_queries
-        << " (" << s.t_search << " s), projections " << s.n_projections << " (pre-filtered "
-        << s.n_prefiltered << ")" << std::endl
+        << std::scientific << std::setprecision(4) << "  list builds " << s.n_builds << " ("
+        << s.t_build << " s), queries " << s.n_queries << " (" << s.t_search << " s), projections "
+        << s.n_projections << " (pre-filtered " << s.n_prefiltered << ")" << std::endl
         << "  residuals " << s.n_residuals << " (" << s.t_residual << " s), linearizations "
         << s.n_linearizations << " (" << s.t_lin << " s), Jacobian-vector products " << s.n_vmults
         << " (" << s.t_vmult << " s)" << std::endl

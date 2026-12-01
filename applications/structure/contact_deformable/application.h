@@ -184,8 +184,7 @@ template<int dim>
 class Plate : public dealii::Function<dim>
 {
 public:
-  Plate(double const side, double const crush)
-    : dealii::Function<dim>(1), side(side), crush(crush)
+  Plate(double const side, double const crush) : dealii::Function<dim>(1), side(side), crush(crush)
   {
   }
 
@@ -359,7 +358,7 @@ public:
 
     // DoF indices of the vertices (locally owned cells, combined over the processes: index + 1,
     // 0 if not found)
-    dealii::DoFHandler<dim> const & dof_handler = pde_operator->get_dof_handler();
+    dealii::DoFHandler<dim> const &              dof_handler = pde_operator->get_dof_handler();
     std::vector<dealii::types::global_dof_index> dofs(points.size() * dim, 0);
     for(auto const & cell : dof_handler.active_cell_iterators())
       if(cell->is_locally_owned())
@@ -369,13 +368,13 @@ public:
               for(unsigned int d = 0; d < dim; ++d)
                 dofs[i * dim + d] = cell->vertex_dof_index(v, d) + 1;
     {
-      int const ierr = MPI_Allreduce(MPI_IN_PLACE,
-                                     dofs.data(),
-                                     dofs.size(),
-                                     dealii::Utilities::MPI::mpi_type_id_for_type<
-                                       dealii::types::global_dof_index>,
-                                     MPI_MAX,
-                                     mpi_comm);
+      int const ierr =
+        MPI_Allreduce(MPI_IN_PLACE,
+                      dofs.data(),
+                      dofs.size(),
+                      dealii::Utilities::MPI::mpi_type_id_for_type<dealii::types::global_dof_index>,
+                      MPI_MAX,
+                      mpi_comm);
       AssertThrowMPI(ierr);
     }
     vertex_dofs.assign(points.size(), std::vector<dealii::types::global_dof_index>(dim, 0));
@@ -421,8 +420,8 @@ public:
     for(auto const & entry : sorted)
     {
       inner_X.push_back(point_xy<dim>(entry[1], entry[2]));
-      inner_dofs.push_back({{dealii::types::global_dof_index(entry[3]),
-                             dealii::types::global_dof_index(entry[4])}});
+      inner_dofs.push_back(
+        {{dealii::types::global_dof_index(entry[3]), dealii::types::global_dof_index(entry[4])}});
     }
 
     if(dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0)
@@ -485,15 +484,15 @@ public:
   }
 
 private:
-  MPI_Comm const                                            mpi_comm;
-  std::vector<dealii::Point<dim>>                           points;
-  std::string const                                         filename;
-  double const                                              p_max;
-  Operator<dim, Number> const *                             pde_operator = nullptr;
-  std::vector<std::vector<dealii::types::global_dof_index>> vertex_dofs;
-  dealii::types::boundary_id const                          inner_id;
-  unsigned int const                                        symmetry_factor;
-  std::vector<dealii::Point<dim>>                           inner_X;
+  MPI_Comm const                                              mpi_comm;
+  std::vector<dealii::Point<dim>>                             points;
+  std::string const                                           filename;
+  double const                                                p_max;
+  Operator<dim, Number> const *                               pde_operator = nullptr;
+  std::vector<std::vector<dealii::types::global_dof_index>>   vertex_dofs;
+  dealii::types::boundary_id const                            inner_id;
+  unsigned int const                                          symmetry_factor;
+  std::vector<dealii::Point<dim>>                             inner_X;
   std::vector<std::array<dealii::types::global_dof_index, 2>> inner_dofs;
 };
 
@@ -545,14 +544,16 @@ public:
                         "StVenantKirchhoff or IncompressibleNeoHookean (compressible neo-Hookean, "
                         "shear and bulk modulus from E and nu).");
       prm.add_parameter("YoungsModulus", youngs_modulus, "Young's modulus.");
-      prm.add_parameter("ViscousFraction",
-                        viscous_fraction,
-                        "Neo-Hookean: relaxing fraction gamma of the shear modulus (Maxwell element, "
-                        "long-term shear modulus (1 - gamma) mu).");
+      prm.add_parameter(
+        "ViscousFraction",
+        viscous_fraction,
+        "Neo-Hookean: relaxing fraction gamma of the shear modulus (Maxwell element, "
+        "long-term shear modulus (1 - gamma) mu).");
       prm.add_parameter("RelaxationTime", relaxation_time, "Neo-Hookean: relaxation time tau.");
-      prm.add_parameter("ActiveStrain",
-                        active_strain_max,
-                        "Neo-Hookean: maximum circumferential active strain gamma at load factor 1.");
+      prm.add_parameter(
+        "ActiveStrain",
+        active_strain_max,
+        "Neo-Hookean: maximum circumferential active strain gamma at load factor 1.");
       prm.add_parameter("ActiveWidth", active_width, "3d: width sigma of the Gaussian band.");
       prm.add_parameter("ActiveLayerRadius",
                         active_layer_radius,
@@ -694,12 +695,13 @@ private:
     this->param.mapping_degree              = 1;
     this->param.mapping_degree_coarse_grids = 1;
 
-    this->param.grid.element_type       = ElementType::Hypercube;
+    this->param.grid.element_type = ElementType::Hypercube;
     // parallel runs: distributed triangulation (serial runs keep the serial triangulation and
     // therefore the cell order of the reference results)
     this->param.grid.triangulation_type =
-      (dealii::Utilities::MPI::n_mpi_processes(this->mpi_comm) > 1) ? TriangulationType::Distributed :
-                                                                       TriangulationType::Serial;
+      (dealii::Utilities::MPI::n_mpi_processes(this->mpi_comm) > 1) ?
+        TriangulationType::Distributed :
+        TriangulationType::Serial;
     // h-multigrid with separate coarse triangulations (required by the deformable contact on the
     // multigrid levels)
     this->param.grid.create_coarse_triangulations = (preconditioner == Preconditioner::Multigrid);
@@ -710,7 +712,7 @@ private:
     // Newton's method with the line search settings of the rigid obstacle application
     this->param.newton_solver_data =
       Newton::SolverData(newton_max_iterations, newton_abs_tol, 1.e-9, 6);
-    this->param.adaptive_load_increment = adaptive_load_increment;
+    this->param.adaptive_load_increment                = adaptive_load_increment;
     this->param.newton_solver_data.n_nonmonotone_steps = nonmonotone_steps;
     this->param.newton_solver_data.nonmonotone_factor  = nonmonotone_factor;
     this->param.newton_solver_data.max_iter_damping    = 20;
@@ -723,11 +725,15 @@ private:
       not(analytic_contact_used() and analytic_contact_method == ContactMethod::Nitsche) and
       not(deformable_contact_used() and deformable_contact_method == ContactMethod::Nitsche) and
       setup != Setup::PressurizedRing;
-    this->param.solver_data =
-      SolverData(linear_max_iterations, 1.e-14, linear_rel_tol, symmetric ? LinearSolver::CG : LinearSolver::GMRES, 100);
+    this->param.solver_data    = SolverData(linear_max_iterations,
+                                         1.e-14,
+                                         linear_rel_tol,
+                                         symmetric ? LinearSolver::CG : LinearSolver::GMRES,
+                                         100);
     this->param.preconditioner = preconditioner;
-    this->param.multigrid_data.coarse_problem.amg_data.ml_data.smoother_type   = amg_smoother.c_str();
-    this->param.multigrid_data.coarse_problem.amg_data.ml_data.smoother_sweeps = amg_smoother_sweeps;
+    this->param.multigrid_data.coarse_problem.amg_data.ml_data.smoother_type = amg_smoother.c_str();
+    this->param.multigrid_data.coarse_problem.amg_data.ml_data.smoother_sweeps =
+      amg_smoother_sweeps;
 
     this->param.multigrid_data.type                          = MultigridType::hMG;
     this->param.multigrid_data.smoother_data.smoother        = MultigridSmoother::Chebyshev;
@@ -739,11 +745,11 @@ private:
       SolverData(1e3, 1.e-14, coarse_relative_tolerance, LinearSolver::Undefined, 100);
     this->param.deformable_contact_on_multigrid_levels = contact_on_multigrid_levels;
 
-    this->param.update_preconditioner                         = true;
-    this->param.update_preconditioner_every_time_steps        = 1;
+    this->param.update_preconditioner                  = true;
+    this->param.update_preconditioner_every_time_steps = 1;
     this->param.update_preconditioner_every_newton_iterations =
       preconditioner_update_newton_iterations;
-    this->param.update_preconditioner_once_newton_converged   = true;
+    this->param.update_preconditioner_once_newton_converged = true;
   }
 
   void
@@ -860,8 +866,8 @@ private:
             // elliptic imperfection (after the refinement, the manifold is not used afterwards
             // since the mapping is linear)
             double const delta = ring_imperfection;
-            dealii::GridTools::transform([this](dealii::Point<dim> const & x) { return fold_map(x); },
-                                         tria);
+            dealii::GridTools::transform(
+              [this](dealii::Point<dim> const & x) { return fold_map(x); }, tria);
             dealii::GridTools::transform(
               [delta](dealii::Point<dim> const & x) {
                 return point_xy<dim>(x[0] * (1.0 + delta), x[1] * (1.0 - delta));
@@ -1029,8 +1035,8 @@ private:
         // u_y = 0 at the inner side point (zero by symmetry): suppresses the rigid translation
         if(dim == 2 or tube_end != TubeEnd::Clamped)
           bc.point_constraints.push_back(
-            {point_xy<dim>(fold_map(point_xy<dim>(ring_inner_radius, 0.0))[0] * (1.0 + ring_imperfection),
-                           0.0),
+            {point_xy<dim>(
+               fold_map(point_xy<dim>(ring_inner_radius, 0.0))[0] * (1.0 + ring_imperfection), 0.0),
              mask_y});
         bc.neumann_bc.insert(pair(20, new dealii::Functions::ZeroFunction<dim>(dim)));
         bc.deformable_contact_pairs.push_back({20, 20});
@@ -1161,11 +1167,8 @@ private:
                                                         Type2D::PlaneStrain);
       data->viscous_fraction = viscous_fraction;
       if(active_strain_max > 0.0)
-        data->active_strain =
-          std::make_shared<GaussianActivation<dim>>(active_strain_max,
-                                                    active_width,
-                                                    active_layer_radius,
-                                                    0.02 * (1.0 - ring_inner_radius));
+        data->active_strain = std::make_shared<GaussianActivation<dim>>(
+          active_strain_max, active_width, active_layer_radius, 0.02 * (1.0 - ring_inner_radius));
       if(ogden_alpha != 0.0)
       {
         data->ogden_mu    = {shear_modulus};
@@ -1212,7 +1215,7 @@ private:
     {
       // vertices of the reference configuration (with imperfection): inner and outer crown,
       // outer side point
-      double const                    delta = ring_imperfection;
+      double const                    delta  = ring_imperfection;
       std::vector<dealii::Point<dim>> points = {
         point_xy<dim>(0.0, fold_map(point_xy<dim>(0.0, ring_inner_radius))[1] * (1.0 - delta)),
         point_xy<dim>(0.0, 1.0 - delta),
@@ -1296,16 +1299,16 @@ private:
   double       slide       = 0.3;
   double const t_press     = 0.5;
 
-  MaterialType material       = MaterialType::StVenantKirchhoff;
-  double       youngs_modulus = 1.0;
-  double       poissons_ratio = 0.3;
-  double       viscous_fraction = 0.0;
-  double       ogden_alpha      = 0.0;
-  double       active_strain_max = 0.0;
-  double       active_width      = 1.0;
+  MaterialType material            = MaterialType::StVenantKirchhoff;
+  double       youngs_modulus      = 1.0;
+  double       poissons_ratio      = 0.3;
+  double       viscous_fraction    = 0.0;
+  double       ogden_alpha         = 0.0;
+  double       active_strain_max   = 0.0;
+  double       active_width        = 1.0;
   double       active_layer_radius = 0.0;
-  double       relaxation_time  = 1.0;
-  double       load_duration    = 1.0;
+  double       relaxation_time     = 1.0;
+  double       load_duration       = 1.0;
 
   double                penalty_parameter           = 1000.0;
   double                contact_radius              = 0.05;
@@ -1328,19 +1331,19 @@ private:
   double                nonmonotone_factor          = 2.0;
   unsigned int          nonmonotone_steps           = 3;
 
-  double load_increment              = 0.05;
-  bool   postprocess_every_load_step = false;
-  bool   contact_facets              = false;
-  bool   adaptive_load_increment     = false;
-  unsigned int newton_max_iterations = 50;
-  double newton_abs_tol              = 1.e-8;
-  double linear_rel_tol              = 1.e-6;
-  unsigned int linear_max_iterations = 10000;
+  double       load_increment                          = 0.05;
+  bool         postprocess_every_load_step             = false;
+  bool         contact_facets                          = false;
+  bool         adaptive_load_increment                 = false;
+  unsigned int newton_max_iterations                   = 50;
+  double       newton_abs_tol                          = 1.e-8;
+  double       linear_rel_tol                          = 1.e-6;
+  unsigned int linear_max_iterations                   = 10000;
   unsigned int preconditioner_update_newton_iterations = 1;
 
-  Preconditioner preconditioner       = Preconditioner::AMG;
-  std::string    amg_smoother         = "ILU";
-  unsigned int   amg_smoother_sweeps  = 1;
+  Preconditioner preconditioner      = Preconditioner::AMG;
+  std::string    amg_smoother        = "ILU";
+  unsigned int   amg_smoother_sweeps = 1;
 };
 
 } // namespace Structure

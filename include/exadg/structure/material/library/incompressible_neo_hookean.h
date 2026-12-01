@@ -59,11 +59,11 @@ struct IncompressibleNeoHookeanData : public MaterialData
   double bulk_modulus;
   Type2D type_two_dim;
 
-  // finite-strain viscoelasticity (Simo 1987, Holzapfel 2000, Sec. 6.10): one Maxwell element on the
-  // isochoric part, S = S_vol + (1 - viscous_fraction) S_iso + Q with
-  // dQ/dt + Q / relaxation_time = viscous_fraction dS_iso/dt, i.e. the instantaneous shear modulus
-  // is shear_modulus, the long-term one (1 - viscous_fraction) shear_modulus. The relaxation time
-  // is given in units of the time of the operator (the load factor for quasi-static problems).
+  // finite-strain viscoelasticity (Simo 1987, Holzapfel 2000, Sec. 6.10): one Maxwell element on
+  // the isochoric part, S = S_vol + (1 - viscous_fraction) S_iso + Q with dQ/dt + Q /
+  // relaxation_time = viscous_fraction dS_iso/dt, i.e. the instantaneous shear modulus is
+  // shear_modulus, the long-term one (1 - viscous_fraction) shear_modulus. The relaxation time is
+  // given in units of the time of the operator (the load factor for quasi-static problems).
   double viscous_fraction = 0.0;
   double relaxation_time  = 0.0;
 
@@ -171,10 +171,10 @@ private:
               scalar &           gamma,
               tensor &           F_a_inv) const;
 
-  bool                        active;
-  mutable double              active_time = 0.0;
-  std::vector<scalar>         active_profile;
-  std::vector<tensor>         active_ff;
+  bool                active;
+  mutable double      active_time = 0.0;
+  std::vector<scalar> active_profile;
+  std::vector<tensor> active_ff;
 
   // isochoric stress of the full shear modulus and volumetric stress
   void

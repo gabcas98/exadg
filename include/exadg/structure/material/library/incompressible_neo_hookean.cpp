@@ -46,11 +46,10 @@ ogden_stress_plane_strain(dealii::Tensor<2, 2> const & H,
   dealii::Tensor<2, 2> const C = transpose(F) * F;
   double const               J = determinant(F);
   double const               m = 0.5 * (C[0][0] + C[1][1]);
-  double const               r = std::sqrt(0.25 * (C[0][0] - C[1][1]) * (C[0][0] - C[1][1]) +
-                             C[0][1] * C[0][1]);
-  double const               e1 = m + r, e2 = m - r; // squared principal stretches
-  double const               Jm = std::pow(J, -1.0 / 3.0);
-  std::array<double, 3> const lb = {{Jm * std::sqrt(e1), Jm * std::sqrt(e2), Jm}};
+  double const r  = std::sqrt(0.25 * (C[0][0] - C[1][1]) * (C[0][0] - C[1][1]) + C[0][1] * C[0][1]);
+  double const e1 = m + r, e2 = m - r; // squared principal stretches
+  double const Jm                 = std::pow(J, -1.0 / 3.0);
+  std::array<double, 3> const lb  = {{Jm * std::sqrt(e1), Jm * std::sqrt(e2), Jm}};
   std::array<double, 2>       tau = {{0.0, 0.0}};
   for(unsigned int p = 0; p < mu.size(); ++p)
   {
@@ -90,9 +89,8 @@ IncompressibleNeoHookean<dim, Number>::IncompressibleNeoHookean(
     active(data.active_strain != nullptr),
     n_q_points(matrix_free.get_n_q_points(quad_index))
 {
-  AssertThrow(data.ogden_mu.empty() or
-                (dim == 2 and data.type_two_dim == Type2D::PlaneStrain and
-                 data.ogden_mu.size() == data.ogden_alpha.size()),
+  AssertThrow(data.ogden_mu.empty() or (dim == 2 and data.type_two_dim == Type2D::PlaneStrain and
+                                        data.ogden_mu.size() == data.ogden_alpha.size()),
               dealii::ExcMessage("Ogden model: 2d plane strain, as many mu_p as alpha_p."));
 
   if(active)
@@ -114,7 +112,7 @@ IncompressibleNeoHookean<dim, Number>::IncompressibleNeoHookean(
           for(unsigned int d = 0; d < dim; ++d)
             p[d] = X[d][v];
           active_profile[index][v] = data.active_strain->value(p);
-          double const r           = std::hypot(p[0], p[1]);
+          double const           r = std::hypot(p[0], p[1]);
           dealii::Tensor<1, dim> f;
           if(r > 0.0)
           {
@@ -367,7 +365,8 @@ IncompressibleNeoHookean<dim, Number>::second_piola_kirchhoff_stress_displacemen
   active_part(cell, q, gamma, A);
   tensor const dS =
     (1.0 - gamma) *
-    (A * tensor(elastic_stress_derivative(gradient_increment * A, deformation_gradient * A, cell, q)) *
+    (A *
+     tensor(elastic_stress_derivative(gradient_increment * A, deformation_gradient * A, cell, q)) *
      A);
   return symmetrize(dS);
 }
@@ -423,9 +422,11 @@ IncompressibleNeoHookean<dim, Number>::elastic_stress_derivative(
         double const norm = dH.norm();
         if(norm == 0.0)
           continue;
-        double const               h  = 1e-6 / norm;
-        dealii::Tensor<2, 2> const Sp = ogden_stress_plane_strain(H + h * dH, data.ogden_mu, data.ogden_alpha);
-        dealii::Tensor<2, 2> const Sm = ogden_stress_plane_strain(H - h * dH, data.ogden_mu, data.ogden_alpha);
+        double const               h = 1e-6 / norm;
+        dealii::Tensor<2, 2> const Sp =
+          ogden_stress_plane_strain(H + h * dH, data.ogden_mu, data.ogden_alpha);
+        dealii::Tensor<2, 2> const Sm =
+          ogden_stress_plane_strain(H - h * dH, data.ogden_mu, data.ogden_alpha);
         for(unsigned int i = 0; i < 2; ++i)
           for(unsigned int j = i; j < 2; ++j)
             Dd_S[i][j][v] += iso_factor * (Sp[i][j] - Sm[i][j]) / (2.0 * h);

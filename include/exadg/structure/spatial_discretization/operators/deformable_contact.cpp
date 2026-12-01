@@ -2122,9 +2122,9 @@ DeformableContact<dim, Number>::add_to_matrix(dealii::TrilinosWrappers::SparseMa
 
   // entries of rows owned by other processes are sent to the owner
   std::map<unsigned int, std::vector<double>> remote;
-  auto const                                  matrix_add = [&](dealii::types::global_dof_index const row,
-                                dealii::types::global_dof_index const col,
-                                double const                          value) {
+  auto const matrix_add = [&](dealii::types::global_dof_index const row,
+                              dealii::types::global_dof_index const col,
+                              double const                          value) {
     if(n_ranks == 1 or partitioner->in_local_range(row))
       matrix.add(row, col, value);
     else

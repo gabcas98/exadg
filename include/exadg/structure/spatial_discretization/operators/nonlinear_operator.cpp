@@ -1200,7 +1200,7 @@ NonLinearOperator<dim, Number>::do_boundary_integral_continuous(
     auto const & pressure_function = this->operator_data.bc->pressure_bc.find(boundary_id)->second;
     for(unsigned int q = 0; q < integrator.n_q_points; ++q)
     {
-      scalar const p = FunctionEvaluator<0, dim, Number>::value(*pressure_function,
+      scalar const p       = FunctionEvaluator<0, dim, Number>::value(*pressure_function,
                                                                 integrator.quadrature_point(q),
                                                                 this->time);
       tensor const F       = get_F<dim, Number>(integrator_lin_face->get_gradient(q));

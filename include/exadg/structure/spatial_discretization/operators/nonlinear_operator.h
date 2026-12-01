@@ -496,10 +496,10 @@ private:
   mutable VectorType                      displacement_lin;
 
   // contact with rigid obstacles
-  bool                                    contact_active = false;
+  bool contact_active = false;
 
   // follower pressure on Neumann boundaries (BoundaryDescriptor::pressure_bc)
-  bool pressure_active = false;
+  bool                                    pressure_active = false;
   mutable std::shared_ptr<IntegratorFace> integrator_lin_face;
 
   // Nitsche parameter gamma per cell

@@ -134,17 +134,17 @@ private:
   // n = orientation * normalized(x_xi) rotated (2d) or orientation * normalized(x_xi x x_eta) (3d)
   struct Face
   {
-    dealii::types::boundary_id                  boundary_id;
-    std::array<unsigned int, n_face_vertices>   vertex;
-    double                                      orientation;
+    dealii::types::boundary_id                boundary_id;
+    std::array<unsigned int, n_face_vertices> vertex;
+    double                                    orientation;
   };
 
   struct SlavePoint
   {
-    unsigned int                  face;
-    unsigned int                  pair;
-    std::array<double, dim - 1>   eta;
-    double                        weight;
+    unsigned int                face;
+    unsigned int                pair;
+    std::array<double, dim - 1> eta;
+    double                      weight;
   };
 
   struct Projection
@@ -166,12 +166,12 @@ private:
   // face (preconditioner without coupling)
   struct PointLinearization
   {
-    unsigned int                                         n = 0;
-    std::array<unsigned int, n_local_max>                vertex;
-    std::array<bool, n_local_max>                        slave_role, master_role;
-    std::array<double, n_local_max * dim>                gradient;
+    unsigned int                                              n = 0;
+    std::array<unsigned int, n_local_max>                     vertex;
+    std::array<bool, n_local_max>                             slave_role, master_role;
+    std::array<double, n_local_max * dim>                     gradient;
     std::array<double, n_local_max * dim * n_local_max * dim> hessian;
-    double                                               lambda = 0.0;
+    double                                                    lambda = 0.0;
   };
 
   typedef std::vector<dealii::Point<dim>> Positions;
@@ -247,13 +247,13 @@ private:
   std::map<dealii::types::global_dof_index, unsigned int>    dof_owner;
   mutable VectorType                                         u_ghosted, v_ghosted, dst_ghosted;
 
-  std::vector<Vertex>                     vertices;
-  std::vector<Face>                       faces;
-  std::vector<SlavePoint>                 slave_points;
+  std::vector<Vertex>     vertices;
+  std::vector<Face>       faces;
+  std::vector<SlavePoint> slave_points;
   // local slave faces and their first slave point
-  std::vector<unsigned int>               slave_faces, slave_face_first_point;
+  std::vector<unsigned int> slave_faces, slave_face_first_point;
   // master faces of each pair
-  std::vector<std::vector<unsigned int>>  pair_master_faces;
+  std::vector<std::vector<unsigned int>> pair_master_faces;
 
   // Verlet list (CSR per local slave face)
   mutable std::vector<unsigned int> candidate_offsets, candidates;
