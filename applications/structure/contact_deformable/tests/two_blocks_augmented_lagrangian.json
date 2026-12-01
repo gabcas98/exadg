@@ -36,7 +36,7 @@
         "Preconditioner": "AMG"
     },
     "Output": {
-        "OutputDirectory": "output/contact_deformable/",
+        "OutputDirectory": "contact_deformable/",
         "OutputName": "two_blocks_augmented_lagrangian",
         "WriteOutput": "false"
     }

@@ -26,7 +26,7 @@
         "ContactMethod": "Nitsche"
     },
     "Output": {
-        "OutputDirectory": "output/contact_rigid_obstacle/",
+        "OutputDirectory": "contact_rigid_obstacle/",
         "OutputName": "patch_test",
         "WriteOutput": "false"
     }

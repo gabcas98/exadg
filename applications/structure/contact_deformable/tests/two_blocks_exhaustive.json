@@ -33,7 +33,7 @@
         "Preconditioner": "AMG"
     },
     "Output": {
-        "OutputDirectory": "output/contact_deformable/",
+        "OutputDirectory": "contact_deformable/",
         "OutputName": "two_blocks_exhaustive",
         "WriteOutput": "false"
     }

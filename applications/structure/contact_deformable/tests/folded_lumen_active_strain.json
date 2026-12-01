@@ -48,7 +48,7 @@
         "AMGSmootherSweeps": "3"
     },
     "Output": {
-        "OutputDirectory": "output/contact_deformable/",
+        "OutputDirectory": "contact_deformable/",
         "OutputName": "folded_lumen_active_strain",
         "WriteOutput": "false"
     }

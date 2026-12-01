@@ -31,7 +31,7 @@
         "NitscheTheta": "1.0"
     },
     "Output": {
-        "OutputDirectory": "output/contact_rigid_obstacle/",
+        "OutputDirectory": "contact_rigid_obstacle/",
         "OutputName": "hertz",
         "WriteOutput": "false"
     }

@@ -47,7 +47,7 @@
         "NewtonMaxIterations": "20"
     },
     "Output": {
-        "OutputDirectory": "output/contact_deformable/",
+        "OutputDirectory": "contact_deformable/",
         "OutputName": "tube_3d_self_contact",
         "WriteOutput": "false"
     }

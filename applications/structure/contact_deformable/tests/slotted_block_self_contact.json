@@ -36,7 +36,7 @@
         "Preconditioner": "AMG"
     },
     "Output": {
-        "OutputDirectory": "output/contact_deformable/",
+        "OutputDirectory": "contact_deformable/",
         "OutputName": "slotted_block_self_contact",
         "WriteOutput": "false"
     }

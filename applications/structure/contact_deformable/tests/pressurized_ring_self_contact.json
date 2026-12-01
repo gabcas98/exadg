@@ -40,7 +40,7 @@
         "Preconditioner": "AMG"
     },
     "Output": {
-        "OutputDirectory": "output/contact_deformable/",
+        "OutputDirectory": "contact_deformable/",
         "OutputName": "pressurized_ring_self_contact",
         "WriteOutput": "false"
     }
