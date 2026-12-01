@@ -53,6 +53,32 @@ enum class Type2D
   PlaneStrain
 };
 
+/*
+ * Method to enforce the frictionless contact condition with rigid obstacles:
+ *
+ *  Penalty: contact pressure lambda = epsilon <-g>_+ ,
+ *  Nitsche: contact pressure lambda = [lambda(d) - gamma g]_+ with the normal traction
+ *           lambda(d) = n . (P N) of the first Piola-Kirchhoff stress P (variant theta = 0).
+ */
+enum class ContactMethod
+{
+  Penalty,
+  Nitsche
+};
+
+/*
+ * Search strategy for the contact between deformable surfaces:
+ *
+ *  Exhaustive: all master faces are tested for each slave point (reference),
+ *  Verlet:     persistent list of candidate face pairs with a global skin, rebuilt when the
+ *              certificate 2 D_max <= skin is violated.
+ */
+enum class ContactSearchStrategy
+{
+  Exhaustive,
+  Verlet
+};
+
 enum class MaterialType
 {
   Undefined,

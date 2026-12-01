@@ -40,7 +40,8 @@ enum class BoundaryType
   Dirichlet,
   DirichletCached,
   Neumann,
-  NeumannCached
+  NeumannCached,
+  Contact
 };
 
 template<int dim>
@@ -76,6 +77,57 @@ struct BoundaryDescriptor
   // is required for fluid-structure interaction problems)
   std::set<dealii::types::boundary_id> neumann_cached_bc;
 
+  // Follower pressure on Neumann boundaries: p(X, t) (scalar function of the reference position X
+  // and the time or load factor) acting on the deformed surface against the outward normal n,
+  // i.e. the force -p n da = -p J F^{-T} N dA. It is added to the traction of the Neumann
+  // boundary condition of this boundary, which therefore has to be a Neumann boundary. Only for
+  // the nonlinear operator (large_deformation = true); the linearized operator contains the
+  // derivative of the deformed area vector J F^{-T} N (not symmetric in general).
+  std::map<dealii::types::boundary_id, std::shared_ptr<dealii::Function<dim>>> pressure_bc;
+
+  // Homogeneous Dirichlet constraints of single vertices (reference position, selected
+  // components), e.g. to suppress a rigid body mode in a direction in which the displacement of
+  // this vertex vanishes by symmetry. Multigrid: the vertex has to exist on all levels (separate
+  // coarse triangulations).
+  std::vector<std::pair<dealii::Point<dim>, dealii::ComponentMask>> point_constraints;
+
+  // Frictionless contact with a rigid obstacle (penalty method, see
+  // Parameters::contact_penalty_parameter). The function describes the obstacle by a signed
+  // distance function phi(x) evaluated in the current configuration x = X + d:
+  //
+  //  - value(x)    : gap g = phi(x), positive if the point x is separated from the obstacle,
+  //                  negative in case of penetration,
+  //  - gradient(x) : unit normal n = grad(phi) pointing from the obstacle towards the body,
+  //  - hessian(x)  : curvature of the obstacle, grad(grad(phi)) (zero for a plane).
+  //
+  // All three functions have to be implemented. The time of the function is set to the current
+  // time (or load factor in case of quasi-static problems), which allows moving obstacles.
+  // Contact is only available for the nonlinear operator (large_deformation = true).
+  std::map<dealii::types::boundary_id, std::shared_ptr<dealii::Function<dim>>> contact_bc;
+
+  // Optional for contact boundaries with friction: displacement of the material points of the
+  // obstacle (dim components) as a function of the current position x and the time, used to
+  // compute the relative slip between body and obstacle. For a rigid translation c(t) of the
+  // obstacle, the function returns c(t) independently of x. If no function is given for a contact
+  // boundary, the obstacle does not move tangentially.
+  std::map<dealii::types::boundary_id, std::shared_ptr<dealii::Function<dim>>>
+    contact_obstacle_displacement;
+
+  // Optional for contact boundaries with friction: friction coefficient mu(x, t) (scalar function
+  // of the current position and the time), which replaces Parameters::contact_friction_coefficient
+  // on this boundary (friction has to be activated by a positive
+  // Parameters::contact_friction_coefficient). This allows, e.g., a frictionless loading phase.
+  std::map<dealii::types::boundary_id, std::shared_ptr<dealii::Function<dim>>>
+    contact_friction_coefficient;
+
+  // Frictionless contact between deformable surfaces of the same mesh (penalty method, see
+  // DeformableContact and Parameters::deformable_contact_*): pairs (slave boundary id, master
+  // boundary id), slave == master for self-contact. The contact term is added to the boundary
+  // condition of these boundaries, which therefore need a boundary type of their own (typically
+  // Neumann with zero traction).
+  std::vector<std::pair<dealii::types::boundary_id, dealii::types::boundary_id>>
+    deformable_contact_pairs;
+
   inline DEAL_II_ALWAYS_INLINE //
     BoundaryType
     get_boundary_type(dealii::types::boundary_id const & boundary_id) const
@@ -88,6 +140,8 @@ struct BoundaryDescriptor
       return BoundaryType::Neumann;
     else if(this->neumann_cached_bc.find(boundary_id) != this->neumann_cached_bc.end())
       return BoundaryType::NeumannCached;
+    else if(this->contact_bc.find(boundary_id) != this->contact_bc.end())
+      return BoundaryType::Contact;
 
     AssertThrow(false,
                 dealii::ExcMessage(
@@ -130,7 +184,15 @@ struct BoundaryDescriptor
     if(neumann_bc.find(boundary_id) != neumann_bc.end())
       counter++;
 
+    AssertThrow(pressure_bc.find(boundary_id) == pressure_bc.end() or
+                  neumann_bc.find(boundary_id) != neumann_bc.end(),
+                dealii::ExcMessage("A follower pressure (pressure_bc) requires a Neumann boundary "
+                                   "(neumann_bc) with the same boundary ID."));
+
     if(neumann_cached_bc.find(boundary_id) != neumann_cached_bc.end())
+      counter++;
+
+    if(contact_bc.find(boundary_id) != contact_bc.end())
       counter++;
 
     if(periodic_boundary_ids.find(boundary_id) != periodic_boundary_ids.end())

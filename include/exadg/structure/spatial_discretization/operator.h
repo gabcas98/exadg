@@ -335,6 +335,30 @@ public:
    * Computation of derived quantities needed for postprocessing.
    */
 
+  // solution of the previous load step for frictional contact, see Interface::Operator
+  void
+  set_previous_solution(VectorType const & displacement, double const time) const final;
+
+  // contact quantities (contact force, active area, pressure) of contact boundaries with rigid
+  // obstacles, see NonLinearOperator::compute_contact_quantities()
+  bool
+  contact_is_active() const;
+
+  bool
+  contact_friction_is_active() const;
+
+  ContactQuantities<dim>
+  compute_contact_quantities(VectorType const & displacement, bool const collect_point_data) const;
+
+  // contact between deformable surfaces (nullptr if BoundaryDescriptor::deformable_contact_pairs
+  // is empty)
+  std::shared_ptr<DeformableContactBase<dim, Number> const>
+  get_deformable_contact() const;
+
+  // calls and wall times of the nonlinear operator and the deformable contact
+  void
+  print_contact_cost_statistics(dealii::ConditionalOStream const & pcout) const;
+
   // displacement magnitude
   void
   compute_displacement_magnitude(VectorType &       dst_scalar_valued,

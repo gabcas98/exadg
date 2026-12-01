@@ -112,6 +112,35 @@ Operator<dim, Number>::initialize_dof_handler_and_constraints()
   // call deal.II utility function to add Dirichlet constraints
   add_homogeneous_dirichlet_constraints(affine_constraints, dof_handler, map_bid_to_mask);
 
+  // homogeneous constraints of single vertices
+  if(not boundary_descriptor->point_constraints.empty())
+  {
+    std::vector<unsigned int> found(boundary_descriptor->point_constraints.size(), 0);
+    for(auto const & cell : dof_handler.active_cell_iterators())
+    {
+      if(not cell->is_locally_owned())
+        continue;
+      for(unsigned int const v : cell->vertex_indices())
+        for(unsigned int i = 0; i < boundary_descriptor->point_constraints.size(); ++i)
+        {
+          auto const & [point, mask] = boundary_descriptor->point_constraints[i];
+          if(cell->vertex(v).distance(point) > 1e-10 * cell->diameter())
+            continue;
+          found[i] = 1;
+          for(unsigned int d = 0; d < dim; ++d)
+          {
+            dealii::types::global_dof_index const dof = cell->vertex_dof_index(v, d);
+            if(mask[d] and affine_constraints.can_store_line(dof) and
+               not affine_constraints.is_constrained(dof))
+              affine_constraints.add_line(dof);
+          }
+        }
+    }
+    for(unsigned int i = 0; i < found.size(); ++i)
+      AssertThrow(dealii::Utilities::MPI::max(found[i], mpi_comm) == 1,
+                  dealii::ExcMessage("Point constraint: the point is not a vertex of the mesh."));
+  }
+
   // compress constraints *once after* complete setup, since affine constraints to copy from need to
   // be non-closed to add further constraints
   affine_constraints_periodicity_and_hanging_nodes.close();
@@ -263,11 +292,27 @@ Operator<dim, Number>::setup_operators()
 
     operator_data.quad_index_gauss_lobatto = get_quad_index_gauss_lobatto();
   }
-  operator_data.bc                  = boundary_descriptor;
-  operator_data.material_descriptor = material_descriptor;
-  operator_data.unsteady            = (param.problem_type == ProblemType::Unsteady);
-  operator_data.density             = param.density;
-  operator_data.large_deformation   = param.large_deformation;
+  operator_data.bc                           = boundary_descriptor;
+  operator_data.material_descriptor          = material_descriptor;
+  operator_data.unsteady                     = (param.problem_type == ProblemType::Unsteady);
+  operator_data.density                      = param.density;
+  operator_data.contact_method               = param.contact_method;
+  operator_data.contact_penalty              = param.contact_penalty_parameter;
+  operator_data.contact_nitsche_theta        = param.contact_nitsche_theta;
+  operator_data.contact_friction_coefficient = param.contact_friction_coefficient;
+
+  AssertThrow(param.contact_friction_coefficient == 0.0 or
+                ((param.contact_method == ContactMethod::Penalty or
+                  param.contact_nitsche_theta == 0.0) and
+                 param.problem_type != ProblemType::Unsteady),
+              dealii::ExcMessage("Frictional contact is only implemented for the penalty method "
+                                 "and Nitsche's method with theta = 0, for quasi-static or steady "
+                                 "problems."));
+  operator_data.large_deformation = param.large_deformation;
+
+  AssertThrow(boundary_descriptor->contact_bc.empty() or param.large_deformation,
+              dealii::ExcMessage("Contact boundary conditions are only implemented for the "
+                                 "nonlinear operator, set large_deformation = true."));
   if(param.large_deformation)
   {
     operator_data.pull_back_traction = param.pull_back_traction;
@@ -283,9 +328,68 @@ Operator<dim, Number>::setup_operators()
                                              affine_constraints,
                                              operator_data,
                                              false /* assemble_matrix */);
+
+    // contact between deformable surfaces (fine level only)
+    if(not boundary_descriptor->deformable_contact_pairs.empty())
+    {
+      AssertThrow(param.mapping_degree == 1,
+                  dealii::ExcMessage("The deformable contact requires a linear mapping."));
+
+      DeformableContactData contact_data;
+      contact_data.pairs                   = boundary_descriptor->deformable_contact_pairs;
+      contact_data.penalty                 = param.deformable_contact_penalty_parameter;
+      contact_data.radius                  = param.deformable_contact_radius;
+      contact_data.skin                    = param.deformable_contact_skin;
+      contact_data.projection_tolerance    = param.deformable_contact_projection_tolerance;
+      contact_data.search                  = param.deformable_contact_search;
+      contact_data.verify                  = param.deformable_contact_verify_search;
+      contact_data.add_to_preconditioner   = param.deformable_contact_in_preconditioner;
+      contact_data.log_linearization       = param.deformable_contact_log;
+      contact_data.preconditioner_coupling = param.deformable_contact_preconditioner_coupling;
+      contact_data.smooth_normals          = param.deformable_contact_smooth_normals;
+      contact_data.facets                  = param.deformable_contact_facets;
+      contact_data.on_multigrid_levels     = param.deformable_contact_on_multigrid_levels;
+      contact_data.augmented_lagrangian    = param.deformable_contact_augmented_lagrangian;
+      contact_data.uzawa_gap_tolerance     = param.deformable_contact_uzawa_gap_tolerance;
+
+      // Nitsche's method: material data of the slave traction (St. Venant-Kirchhoff with
+      // constant coefficients, as the rigid obstacle Nitsche contact)
+      contact_data.nitsche = (param.deformable_contact_method == ContactMethod::Nitsche);
+      if(contact_data.nitsche)
+      {
+        AssertThrow(material_descriptor->size() == 1 and
+                      material_descriptor->begin()->second->type == MaterialType::StVenantKirchhoff,
+                    dealii::ExcMessage("Deformable contact with Nitsche's method requires one "
+                                       "St. Venant-Kirchhoff material."));
+        auto const svk = std::static_pointer_cast<StVenantKirchhoffData<dim>>(
+          material_descriptor->begin()->second);
+        AssertThrow(svk->youngs_modulus_function == nullptr,
+                    dealii::ExcMessage("Deformable contact with Nitsche's method requires a "
+                                       "constant Young's modulus."));
+        contact_data.youngs_modulus = svk->youngs_modulus;
+        contact_data.poissons_ratio = svk->poissons_ratio;
+        contact_data.plane_stress   = (svk->type_two_dim == Type2D::PlaneStress);
+      }
+
+      // constrained DoFs (Dirichlet), global indices
+      std::vector<dealii::types::global_dof_index> constrained_dofs;
+      VectorType                                   vector;
+      matrix_free->initialize_dof_vector(vector, get_dof_index());
+      for(unsigned int const i : matrix_free->get_constrained_dofs(get_dof_index()))
+        constrained_dofs.push_back(vector.get_partitioner()->local_to_global(i));
+
+      auto contact = create_deformable_contact<dim, Number>(contact_data);
+      contact->setup(dof_handler, constrained_dofs, contact_data);
+      elasticity_operator_nonlinear.set_deformable_contact(contact);
+    }
   }
   else
   {
+    AssertThrow(boundary_descriptor->deformable_contact_pairs.empty(),
+                dealii::ExcMessage("The deformable contact requires large_deformation = true."));
+    AssertThrow(boundary_descriptor->pressure_bc.empty(),
+                dealii::ExcMessage("The follower pressure requires large_deformation = true."));
+
     elasticity_operator_linear.initialize(*matrix_free,
                                           affine_constraints,
                                           operator_data,
@@ -524,6 +628,7 @@ Operator<dim, Number>::setup_preconditioner()
         dirichlet_bc_component_mask.insert(pair_mask(iter, default_mask));
       }
 
+      mg_preconditioner->set_point_constraints(boundary_descriptor->point_constraints);
       mg_preconditioner->initialize(param.multigrid_data,
                                     grid,
                                     multigrid_mappings,
@@ -568,6 +673,7 @@ Operator<dim, Number>::setup_preconditioner()
         dirichlet_bc_component_mask.insert(pair_mask(iter, default_mask));
       }
 
+      mg_preconditioner->set_point_constraints(boundary_descriptor->point_constraints);
       mg_preconditioner->initialize(param.multigrid_data,
                                     grid,
                                     multigrid_mappings,
@@ -690,6 +796,40 @@ unsigned int
 Operator<dim, Number>::get_dof_index() const
 {
   return matrix_free_data->get_dof_index(get_dof_name());
+}
+
+template<int dim, typename Number>
+void
+Operator<dim, Number>::set_previous_solution(VectorType const & displacement,
+                                             double const       time) const
+{
+  if(param.large_deformation)
+    elasticity_operator_nonlinear.set_previous_solution(displacement, time);
+}
+
+template<int dim, typename Number>
+bool
+Operator<dim, Number>::contact_is_active() const
+{
+  return (param.large_deformation and elasticity_operator_nonlinear.contact_is_active());
+}
+
+template<int dim, typename Number>
+bool
+Operator<dim, Number>::contact_friction_is_active() const
+{
+  return contact_is_active() and param.contact_friction_coefficient > 0.0;
+}
+
+template<int dim, typename Number>
+ContactQuantities<dim>
+Operator<dim, Number>::compute_contact_quantities(VectorType const & displacement,
+                                                  bool const         collect_point_data) const
+{
+  AssertThrow(param.large_deformation,
+              dealii::ExcMessage("Contact is only implemented for large_deformation = true."));
+
+  return elasticity_operator_nonlinear.compute_contact_quantities(displacement, collect_point_data);
 }
 
 template<int dim, typename Number>
@@ -1048,6 +1188,33 @@ Operator<dim, Number>::apply_elasticity_operator(VectorType & dst, VectorType co
 }
 
 template<int dim, typename Number>
+std::shared_ptr<DeformableContactBase<dim, Number> const>
+Operator<dim, Number>::get_deformable_contact() const
+{
+  if(not param.large_deformation)
+    return nullptr;
+  return elasticity_operator_nonlinear.get_deformable_contact();
+}
+
+template<int dim, typename Number>
+void
+Operator<dim, Number>::print_contact_cost_statistics(dealii::ConditionalOStream const & pcout) const
+{
+  if(not param.large_deformation)
+    return;
+
+  elasticity_operator_nonlinear.print_cost_statistics(pcout);
+  if(newton_solver)
+    pcout << "  preconditioner updates (Newton)   " << std::setw(24) << std::scientific
+          << std::setprecision(4) << newton_solver->get_timings().update_preconditioner << " s"
+          << std::endl
+          << "  linear solves (Newton)            " << std::setw(24)
+          << newton_solver->get_timings().linear_solve << " s" << std::defaultfloat << std::endl;
+  if(auto const contact = get_deformable_contact())
+    contact->print_statistics(pcout);
+}
+
+template<int dim, typename Number>
 std::tuple<unsigned int, unsigned int>
 Operator<dim, Number>::solve_nonlinear(VectorType &       sol,
                                        VectorType const & const_vector,
@@ -1076,6 +1243,39 @@ Operator<dim, Number>::solve_nonlinear(VectorType &       sol,
   update.do_update                = update_preconditioner;
   update.update_every_newton_iter = param.update_preconditioner_every_newton_iterations;
   update.update_once_converged    = param.update_preconditioner_once_newton_converged;
+
+  // contact between deformable surfaces with the augmented Lagrangian method: Uzawa iteration
+  // around Newton's method (the multipliers are restored if Newton's method fails, so that the
+  // load step can be repeated with a smaller increment)
+  auto const contact = get_deformable_contact();
+  if(contact and contact->get_data().augmented_lagrangian)
+  {
+    std::vector<double> const multipliers_start = contact->get_multipliers();
+    unsigned int              n_newton = 0, n_linear = 0;
+    try
+    {
+      for(unsigned int k = 0;; ++k)
+      {
+        auto const iter = newton_solver->solve(sol, update);
+        n_newton += std::get<0>(iter);
+        n_linear += std::get<1>(iter);
+
+        double max_penetration = 0.0;
+        if(contact->update_multipliers(sol, max_penetration))
+          break;
+        AssertThrow(k + 1 < contact->get_data().uzawa_max_iterations,
+                    dealii::ExcMessage("Uzawa iteration of the augmented Lagrangian method did not "
+                                       "converge (maximum penetration " +
+                                       std::to_string(max_penetration) + ")."));
+      }
+    }
+    catch(...)
+    {
+      contact->set_multipliers(multipliers_start);
+      throw;
+    }
+    return std::tuple<unsigned int, unsigned int>(n_newton, n_linear);
+  }
 
   // solve nonlinear problem
   auto const iter = newton_solver->solve(sol, update);

@@ -1,0 +1,55 @@
+{
+    "General": {
+        "Precision": "double",
+        "Dim": "2",
+        "IsTest": "true"
+    },
+    "SpatialResolution": {
+        "DegreeMin": "1",
+        "DegreeMax": "1",
+        "RefineSpaceMin": "3",
+        "RefineSpaceMax": "3"
+    },
+    "TemporalResolution": {
+        "RefineTimeMin": "0",
+        "RefineTimeMax": "0"
+    },
+    "Application": {
+        "Setup": "PressurizedRing",
+        "RingModel": "Half",
+        "RingInnerRadius": "0.8",
+        "RingCells": "6",
+        "Pressure": "0.0",
+        "RingImperfection": "0.0",
+        "Material": "IncompressibleNeoHookean",
+        "YoungsModulus": "1.0",
+        "PoissonsRatio": "0.45",
+        "PenaltyParameter": "1000.0",
+        "DeformableContactMethod": "Penalty",
+        "AugmentedLagrangian": "true",
+        "UzawaGapTolerance": "1e-6",
+        "ContactRadius": "0.02",
+        "Skin": "0.02",
+        "ProjectionTolerance": "0.01",
+        "SmoothNormals": "true",
+        "Search": "Verlet",
+        "VerifySearch": "false",
+        "LoadIncrement": "0.02",
+        "NewtonAbsTol": "1e-10",
+        "ContactInPreconditioner": "true",
+        "Preconditioner": "AMG",
+        "FoldNumber": "8",
+        "FoldAmplitude": "-0.15",
+        "ActiveStrain": "0.5",
+        "ActiveLayerRadius": "0.9",
+        "AdaptiveLoadIncrement": "true",
+        "NewtonMaxIterations": "20",
+        "AMGSmoother": "Chebyshev",
+        "AMGSmootherSweeps": "3"
+    },
+    "Output": {
+        "OutputDirectory": "contact_deformable/",
+        "OutputName": "folded_lumen_active_strain",
+        "WriteOutput": "false"
+    }
+}

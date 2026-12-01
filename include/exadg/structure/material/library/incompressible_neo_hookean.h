@@ -58,6 +58,28 @@ struct IncompressibleNeoHookeanData : public MaterialData
 
   double bulk_modulus;
   Type2D type_two_dim;
+
+  // finite-strain viscoelasticity (Simo 1987, Holzapfel 2000, Sec. 6.10): one Maxwell element on
+  // the isochoric part, S = S_vol + (1 - viscous_fraction) S_iso + Q with dQ/dt + Q /
+  // relaxation_time = viscous_fraction dS_iso/dt, i.e. the instantaneous shear modulus is
+  // shear_modulus, the long-term one (1 - viscous_fraction) shear_modulus. The relaxation time is
+  // given in units of the time of the operator (the load factor for quasi-static problems).
+  double viscous_fraction = 0.0;
+  double relaxation_time  = 0.0;
+
+  // Ogden isochoric part instead of the neo-Hookean one (2d plane strain only):
+  // Psi_iso = sum_p 2 mu_p / alpha_p^2 (lambda_bar_1^alpha_p + lambda_bar_2^alpha_p +
+  // lambda_bar_3^alpha_p - 3), lambda_bar_i = J^(-1/3) lambda_i, lambda_3 = 1; the initial shear
+  // modulus is sum_p mu_p (one term with alpha = 2: neo-Hookean with mu = mu_1). The tangent of the
+  // isochoric part is computed by central finite differences of the stress.
+  std::vector<double> ogden_mu, ogden_alpha;
+
+  // active strain (Ambrosi, Nobile et al.): F = F_e F_a, F_a = I - gamma f (x) f with the
+  // circumferential unit vector f = e_z x X / |e_z x X| (around the origin in 2d, around the
+  // z-axis in 3d) and gamma = t gamma_1(X) (time or load factor t, gamma_1 given by this function
+  // of the reference position, gamma < 1). The strain energy is evaluated with F_e (all options
+  // above), S = J_a F_a^-1 S_e F_a^-T with J_a = 1 - gamma.
+  std::shared_ptr<dealii::Function<dim>> active_strain;
 };
 
 template<int dim, typename Number>
@@ -117,7 +139,59 @@ public:
                                                         unsigned int const cell,
                                                         unsigned int const q) const final;
 
+  bool
+  has_history() const final;
+
+  void
+  set_time(double const time) const final;
+
+  void
+  set_time_increment(double const time_increment) const final;
+
+  void
+  update_history(tensor const &     gradient_displacement,
+                 unsigned int const cell,
+                 unsigned int const q) const final;
+
 private:
+  // stress and its derivative of the elastic part (displacement gradient H_e = F_e - I)
+  symmetric_tensor
+  elastic_stress(tensor const & H_e, unsigned int const cell, unsigned int const q) const;
+
+  symmetric_tensor
+  elastic_stress_derivative(tensor const &     dH_e,
+                            tensor const &     F_e,
+                            unsigned int const cell,
+                            unsigned int const q) const;
+
+  // active strain: gamma and F_a^-1 = I + gamma / (1 - gamma) f (x) f at a quadrature point
+  void
+  active_part(unsigned int const cell,
+              unsigned int const q,
+              scalar &           gamma,
+              tensor &           F_a_inv) const;
+
+  bool                active;
+  mutable double      active_time = 0.0;
+  std::vector<scalar> active_profile;
+  std::vector<tensor> active_ff;
+
+  // isochoric stress of the full shear modulus and volumetric stress
+  void
+  stress_parts(tensor const &     gradient_displacement,
+               unsigned int const cell,
+               unsigned int const q,
+               symmetric_tensor & S_vol,
+               symmetric_tensor & S_iso) const;
+
+  // viscoelasticity: xi = exp(-dt / (2 tau)) of the current step, internal variables Q_n and the
+  // isochoric stress S_iso,n of the last converged state per quadrature point (empty for the
+  // operators of the multigrid levels: there, the history term is neglected)
+  bool                                  viscous;
+  unsigned int                          n_q_points;
+  mutable double                        xi = 1.0;
+  mutable std::vector<symmetric_tensor> Q_history, S_iso_history;
+
   /*
    * Store factors involving (potentially variable) shear modulus.
    */

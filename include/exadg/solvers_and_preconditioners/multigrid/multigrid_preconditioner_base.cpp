@@ -492,6 +492,32 @@ MultigridPreconditionerBase<dim, Number, MultigridNumber>::
           mapping_dummy, *dof_handler, it.first, zero_function, *affine_constraints_own, mask);
       }
 
+      // constraints of single vertices
+      for(auto const & [point, mask] : point_constraints)
+      {
+        unsigned int found = 0;
+        for(auto const & cell : dof_handler->active_cell_iterators())
+        {
+          if(cell->is_artificial())
+            continue;
+          for(unsigned int const v : cell->vertex_indices())
+            if(cell->vertex(v).distance(point) <= 1e-10 * cell->diameter())
+            {
+              found = 1;
+              for(unsigned int c = 0; c < n_components; ++c)
+              {
+                dealii::types::global_dof_index const dof = cell->vertex_dof_index(v, c);
+                if(mask[c] and affine_constraints_own->can_store_line(dof) and
+                   not affine_constraints_own->is_constrained(dof))
+                  affine_constraints_own->add_line(dof);
+              }
+            }
+        }
+        AssertThrow(dealii::Utilities::MPI::max(found, dof_handler->get_mpi_communicator()) == 1,
+                    dealii::ExcMessage("Multigrid point constraint: the point is not a vertex of "
+                                       "the mesh of a level."));
+      }
+
       affine_constraints_own->close();
 
       constraints[l].reset(affine_constraints_own);
@@ -502,6 +528,9 @@ MultigridPreconditionerBase<dim, Number, MultigridNumber>::
     AssertThrow(is_hypercube_mesh_without_hanging_nodes,
                 dealii::ExcMessage(
                   "This implementation only allows globally refined hypercube meshes."));
+    AssertThrow(point_constraints.empty(),
+                dealii::ExcMessage("Multigrid point constraints require separate coarse "
+                                   "triangulations."));
 
     // temporal storage for new DoFHandlers and constraints on each p-level
     std::map<MGDoFHandlerIdentifier, std::shared_ptr<dealii::DoFHandler<dim> const>>

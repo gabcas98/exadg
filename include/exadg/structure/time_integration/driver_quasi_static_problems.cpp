@@ -199,9 +199,21 @@ DriverQuasiStatic<dim, Number>::do_solve()
     last_load_increment = load_increment;
     load_factor += load_increment;
 
+    // the converged solution is the history for the next load step (frictional contact)
+    pde_operator->set_previous_solution(solution, load_factor);
+
+    // intermediate load steps (the final state is postprocessed after the loop)
+    if(param.postprocess_every_load_step and load_factor < 1.0 - eps)
+      postprocessing();
+
     // re-init increment for next load step
     if(step_number == 0)
       load_increment = param.load_increment - last_load_increment;
+    else if(param.adaptive_load_increment)
+      load_increment =
+        std::min(param.load_increment,
+                 (std::get<0>(iter) <= param.adaptive_load_increment_newton_target ? 2.0 : 1.0) *
+                   last_load_increment);
     else
       load_increment = param.load_increment;
 
@@ -234,6 +246,9 @@ void
 DriverQuasiStatic<dim, Number>::initialize_solution()
 {
   pde_operator->prescribe_initial_displacement(solution, 0.0 /* time */);
+
+  // history for frictional contact
+  pde_operator->set_previous_solution(solution, 0.0 /* load factor */);
 }
 
 template<int dim, typename Number>

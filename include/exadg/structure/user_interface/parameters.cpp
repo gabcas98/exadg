@@ -45,6 +45,25 @@ Parameters::Parameters()
     // WEAK LINEAR DAMPING
     weak_damping_active(false),
     weak_damping_coefficient(0.0),
+    contact_method(ContactMethod::Penalty),
+    contact_penalty_parameter(0.0),
+    contact_nitsche_theta(0.0),
+    contact_friction_coefficient(0.0),
+    deformable_contact_penalty_parameter(0.0),
+    deformable_contact_radius(0.0),
+    deformable_contact_skin(0.0),
+    deformable_contact_projection_tolerance(0.0),
+    deformable_contact_search(ContactSearchStrategy::Verlet),
+    deformable_contact_verify_search(false),
+    deformable_contact_in_preconditioner(false),
+    deformable_contact_preconditioner_coupling(true),
+    deformable_contact_log(false),
+    deformable_contact_method(ContactMethod::Penalty),
+    deformable_contact_smooth_normals(false),
+    deformable_contact_facets(false),
+    deformable_contact_augmented_lagrangian(false),
+    deformable_contact_uzawa_gap_tolerance(1.e-6),
+    deformable_contact_on_multigrid_levels(true),
 
     // TEMPORAL DISCRETIZATION
     start_time(0.0),
@@ -60,6 +79,9 @@ Parameters::Parameters()
 
     // quasi-static solver
     load_increment(1.0),
+    postprocess_every_load_step(false),
+    adaptive_load_increment(false),
+    adaptive_load_increment_newton_target(6),
 
     // SPATIAL DISCRETIZATION
     grid(GridData()),
@@ -199,6 +221,50 @@ Parameters::print_parameters_physical_quantities(dealii::ConditionalOStream cons
       print_parameter(pcout, "Weak damping coefficient", weak_damping_coefficient);
     }
   }
+
+  if(contact_penalty_parameter > 0.0)
+  {
+    print_parameter(pcout, "Contact method", contact_method);
+    print_parameter(pcout, "Contact penalty parameter", contact_penalty_parameter);
+    if(contact_method == ContactMethod::Nitsche)
+      print_parameter(pcout, "Nitsche parameter theta", contact_nitsche_theta);
+    if(contact_friction_coefficient > 0.0)
+      print_parameter(pcout, "Friction coefficient", contact_friction_coefficient);
+  }
+
+  if(deformable_contact_penalty_parameter > 0.0)
+  {
+    print_parameter(pcout, "Deformable contact method", deformable_contact_method);
+    print_parameter(pcout,
+                    "Deformable contact penalty parameter",
+                    deformable_contact_penalty_parameter);
+    print_parameter(pcout, "Deformable contact radius", deformable_contact_radius);
+    print_parameter(pcout, "Smooth master normals", deformable_contact_smooth_normals);
+    if(deformable_contact_facets)
+      print_parameter(pcout, "Deformable contact facets", deformable_contact_facets);
+    print_parameter(pcout, "Augmented Lagrangian", deformable_contact_augmented_lagrangian);
+    if(deformable_contact_augmented_lagrangian)
+      print_parameter(pcout, "Uzawa gap tolerance", deformable_contact_uzawa_gap_tolerance);
+    print_parameter(pcout,
+                    "Deformable contact on multigrid levels",
+                    deformable_contact_on_multigrid_levels);
+    print_parameter(pcout,
+                    "Deformable contact projection tolerance",
+                    deformable_contact_projection_tolerance);
+    print_parameter(pcout, "Deformable contact search", deformable_contact_search);
+    print_parameter(pcout,
+                    "Deformable contact in preconditioner",
+                    deformable_contact_in_preconditioner);
+    if(deformable_contact_in_preconditioner)
+      print_parameter(pcout,
+                      "Slave-master coupling in preconditioner",
+                      deformable_contact_preconditioner_coupling);
+    if(deformable_contact_search == ContactSearchStrategy::Verlet)
+    {
+      print_parameter(pcout, "Verlet skin", deformable_contact_skin);
+      print_parameter(pcout, "Verify Verlet search", deformable_contact_verify_search);
+    }
+  }
 }
 
 void
@@ -209,6 +275,13 @@ Parameters::print_parameters_temporal_discretization(dealii::ConditionalOStream 
   if(problem_type == ProblemType::QuasiStatic)
   {
     print_parameter(pcout, "load_increment", load_increment);
+    // printed only if active (unchanged output of the existing tests)
+    if(postprocess_every_load_step)
+      print_parameter(pcout, "postprocess_every_load_step", postprocess_every_load_step);
+    if(adaptive_load_increment)
+      print_parameter(pcout,
+                      "adaptive_load_increment (Newton target)",
+                      adaptive_load_increment_newton_target);
   }
 
   if(problem_type == ProblemType::Unsteady)
