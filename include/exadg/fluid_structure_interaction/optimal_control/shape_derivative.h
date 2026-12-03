@@ -25,7 +25,10 @@
 // deal.II
 #include <deal.II/base/conditional_ostream.h>
 #include <deal.II/base/function.h>
+#include <deal.II/dofs/dof_tools.h>
 #include <deal.II/fe/fe_values.h>
+#include <deal.II/fe/mapping_q.h>
+#include <deal.II/base/quadrature_lib.h>
 #include <deal.II/matrix_free/fe_evaluation.h>
 #include <deal.II/numerics/vector_tools_interpolate.h>
 
@@ -42,6 +45,7 @@
 
 #include <functional>
 #include <iomanip>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -714,6 +718,59 @@ public:
     dX.add(-1.0, grid_coordinates_zero);
     dW = dX;
     dW *= fluid->time_integrator->get_scaling_factor_time_derivative_term();
+  }
+
+  /*
+   * Transpose of dx -> dX of grid_perturbation_from_displacement (the part dW = gamma_0/dt dX is
+   * added to X_bar by the caller). dX at the Gauss-Lobatto nodes xi_i of the velocity space is the
+   * mapping polynomial of the displacement, sum_j dx_j N_j(xi_i), N_j the shape functions of the
+   * displacement space (its degree is the degree of the mapping). dx_bar: owned and relevant dofs
+   * of the displacement dof handler.
+   */
+  void
+  grid_perturbation_from_displacement_transpose(VectorType & dx_bar, VectorType const & X_bar) const
+  {
+    auto const & dh_u = fluid->pde_operator->get_dof_handler_u();
+    auto const & dh_x = fluid->ale_mapping->get_displacement_dof_handler();
+    auto const & fe_u = dh_u.get_fe();
+    auto const & fe_x = dh_x.get_fe();
+    AssertThrow(fe_x.degree == fluid->ale_mapping->get_mapping_q_cache()->get_degree() and
+                  fe_x.dofs_per_vertex > 0 and fe_u.dofs_per_vertex == 0,
+                dealii::ExcMessage("Grid perturbation transpose: continuous displacement space of "
+                                   "the mapping degree, discontinuous velocity space."));
+    dealii::IndexSet const relevant = dealii::DoFTools::extract_locally_relevant_dofs(dh_x);
+    dx_bar.reinit(dh_x.locally_owned_dofs(), relevant, dh_x.get_mpi_communicator());
+
+    // velocity dof of the Gauss-Lobatto node i (lexicographic) and component d
+    std::vector<std::array<unsigned int, dim>> index(fe_u.base_element(0).dofs_per_cell);
+    for(unsigned int i = 0; i < fe_u.dofs_per_cell; ++i)
+      index[fe_u.system_to_component_index(i).second][fe_u.system_to_component_index(i).first] = i;
+    dealii::QGaussLobatto<dim> const quadrature(fe_u.degree + 1);
+    dealii::MappingQ<dim> const      mapping(1);
+    dealii::FEValues<dim>            fe_values(mapping, fe_x, quadrature, dealii::update_values);
+    std::vector<dealii::types::global_dof_index> dof_u(fe_u.dofs_per_cell),
+      dof_x(fe_x.dofs_per_cell);
+
+    for(auto const & cell : dh_u.active_cell_iterators())
+      if(cell->is_locally_owned())
+      {
+        typename dealii::DoFHandler<dim>::active_cell_iterator cell_x(&dh_x.get_triangulation(),
+                                                                      cell->level(),
+                                                                      cell->index(),
+                                                                      &dh_x);
+        fe_values.reinit(cell_x);
+        cell->get_dof_indices(dof_u);
+        cell_x->get_dof_indices(dof_x);
+        for(unsigned int j = 0; j < fe_x.dofs_per_cell; ++j)
+        {
+          unsigned int const d = fe_x.system_to_component_index(j).first;
+          double             s = 0.0;
+          for(unsigned int i = 0; i < quadrature.size(); ++i)
+            s += fe_values.shape_value(j, i) * X_bar(dof_u[index[i][d]]);
+          dx_bar(dof_x[j]) += s;
+        }
+      }
+    dx_bar.compress(dealii::VectorOperation::add);
   }
 
   /*
@@ -1497,6 +1554,1131 @@ public:
       }
     }
     update_penalty();
+  }
+
+  /*
+   * ---------------------------------------------------------------------------------------------
+   * Transposes (adjoint of the shape derivative). Every derivative above is linear in the grid
+   * perturbation through G = grad(dX) at the quadrature points, the grid velocity dW and the
+   * derivatives dtau of the cell-wise penalty parameters. With the dual vector z in the place of the
+   * test functions, the integrand E(G, dW, dtau; z) is a linear form whose coefficients
+   *   H = dE/dG (tensor), h = dE/dW (vector), c = dE/dtau
+   * are extracted by evaluating the forward integrand on the unit tensors / vectors. Then
+   *   X_bar += int H : grad(phi),  W_bar += int h . phi,  tau_bar += int c,
+   * and tau_bar is mapped to X_bar by the transposes of the penalty parameter derivatives.
+   * All functions add to X_bar / W_bar (velocity space, not ghosted on entry and exit).
+   * ---------------------------------------------------------------------------------------------
+   */
+  template<typename F>
+  static tensor
+  coefficient_tensor(F const & f)
+  {
+    tensor H;
+    for(unsigned int a = 0; a < dim; ++a)
+      for(unsigned int b = 0; b < dim; ++b)
+      {
+        tensor E;
+        E[a][b] = scalar(1.);
+        H[a][b] = f(E);
+      }
+    return H;
+  }
+
+  template<typename F>
+  static vector
+  coefficient_vector(F const & f)
+  {
+    vector h;
+    for(unsigned int a = 0; a < dim; ++a)
+    {
+      vector e;
+      e[a] = scalar(1.);
+      h[a] = f(e);
+    }
+    return h;
+  }
+
+  // ghost values of an input vector for the duration of a transpose
+  struct GhostGuard
+  {
+    GhostGuard(VectorType const & v) : vec(v), had(v.has_ghost_elements())
+    {
+      if(not had)
+        vec.update_ghost_values();
+    }
+    ~GhostGuard()
+    {
+      if(not had)
+        vec.zero_out_ghost_values();
+    }
+    VectorType const & vec;
+    bool               had;
+  };
+
+  // accumulate per-lane values into the cell data array (cells of the given integrator)
+  template<typename Integrator>
+  static void
+  add_cell_data(dealii::AlignedVector<scalar> & array, Integrator const & phi, scalar const & value)
+  {
+    auto const & ids = phi.get_cell_ids();
+    for(unsigned int l = 0; l < scalar::size(); ++l)
+      if(ids[l] != dealii::numbers::invalid_unsigned_int)
+        array[ids[l] / scalar::size()][ids[l] % scalar::size()] += value[l];
+  }
+
+  typedef std::function<void(unsigned int)> Kernel;
+
+  void
+  for_all_batches(Kernel const & cell, Kernel const & face, Kernel const & boundary) const
+  {
+    auto const &       mf      = fluid->pde_operator->get_matrix_free();
+    unsigned int const n_inner = mf.n_inner_face_batches();
+    if(cell)
+      for(unsigned int c = 0; c < mf.n_cell_batches(); ++c)
+        cell(c);
+    if(face)
+      for(unsigned int f = 0; f < n_inner; ++f)
+        face(f);
+    if(boundary)
+      for(unsigned int f = n_inner; f < n_inner + mf.n_boundary_face_batches(); ++f)
+        boundary(f);
+  }
+
+  dealii::AlignedVector<scalar>
+  zero_cell_data() const
+  {
+    auto const & mf = fluid->pde_operator->get_matrix_free();
+    return dealii::AlignedVector<scalar>(mf.n_cell_batches() + mf.n_ghost_cell_batches(),
+                                         scalar(0.));
+  }
+
+  // mass: X_bar += int (c . z) div(phi)
+  void
+  mass_derivative_transpose(VectorType & X_bar, VectorType const & c, VectorType const & z) const
+  {
+    auto const &       mf = fluid->pde_operator->get_matrix_free();
+    unsigned int const du = dof_u(), qi = quad();
+    CellIntegrator     phi(mf, du, qi), zz(mf, du, qi), x(mf, du, qi);
+    GhostGuard const   g1(c), g2(z);
+    for_all_batches(
+      [&](unsigned int const cell) {
+        phi.reinit(cell), zz.reinit(cell), x.reinit(cell);
+        phi.gather_evaluate(c, dealii::EvaluationFlags::values);
+        zz.gather_evaluate(z, dealii::EvaluationFlags::values);
+        for(unsigned int q = 0; q < phi.n_q_points; ++q)
+        {
+          tensor       H;
+          scalar const s = phi.get_value(q) * zz.get_value(q);
+          for(unsigned int d = 0; d < dim; ++d)
+            H[d][d] = s;
+          x.submit_gradient(H, q);
+        }
+        x.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+      },
+      {},
+      {});
+    X_bar.compress(dealii::VectorOperation::add);
+  }
+
+  // pressure gradient term, z in the velocity space
+  void
+  gradient_derivative_transpose(VectorType &       X_bar,
+                                VectorType const & p,
+                                VectorType const & z,
+                                double const       time) const
+  {
+    auto const &       mf     = fluid->pde_operator->get_matrix_free();
+    bool const         use_bc = fluid->pde_operator->get_parameters().gradp_use_boundary_data;
+    unsigned int const du = dof_u(), dp = dof_p(), qi = quad();
+    GhostGuard const   g1(p), g2(z);
+    CellIntegrator     zc(mf, du, qi), xc(mf, du, qi);
+    CellIntegratorP    pc(mf, dp, qi);
+    FaceIntegratorU    z_m(mf, true, du, qi), z_p(mf, false, du, qi), x(mf, true, du, qi);
+    FaceIntegratorP    p_m(mf, true, dp, qi), p_p(mf, false, dp, qi);
+
+    for_all_batches(
+      [&](unsigned int const c) {
+        zc.reinit(c), xc.reinit(c), pc.reinit(c);
+        pc.gather_evaluate(p, dealii::EvaluationFlags::values);
+        zc.gather_evaluate(z, dealii::EvaluationFlags::gradients);
+        for(unsigned int q = 0; q < xc.n_q_points; ++q)
+        {
+          tensor const gz = zc.get_gradient(q);
+          scalar const pq = pc.get_value(q);
+          xc.submit_gradient(coefficient_tensor([&](tensor const & G) {
+                               return scalar_product(-pq * cofactor_derivative(G), gz);
+                             }),
+                             q);
+        }
+        xc.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+      },
+      [&](unsigned int const f) {
+        z_m.reinit(f), z_p.reinit(f), x.reinit(f), p_m.reinit(f), p_p.reinit(f);
+        p_m.gather_evaluate(p, dealii::EvaluationFlags::values);
+        p_p.gather_evaluate(p, dealii::EvaluationFlags::values);
+        z_m.gather_evaluate(z, dealii::EvaluationFlags::values);
+        z_p.gather_evaluate(z, dealii::EvaluationFlags::values);
+        for(unsigned int q = 0; q < x.n_q_points; ++q)
+        {
+          vector const n    = x.normal_vector(q);
+          scalar const flux = 0.5 * (p_m.get_value(q) + p_p.get_value(q));
+          vector const jz   = z_m.get_value(q) - z_p.get_value(q);
+          x.submit_gradient(coefficient_tensor(
+                              [&](tensor const & G) { return flux * (nanson(G, n) * jz); }),
+                            q);
+        }
+        x.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+      },
+      [&](unsigned int const f) {
+        z_m.reinit(f), x.reinit(f), p_m.reinit(f);
+        p_m.gather_evaluate(p, dealii::EvaluationFlags::values);
+        z_m.gather_evaluate(z, dealii::EvaluationFlags::values);
+        auto const id   = mf.get_boundary_id(f);
+        auto const type = bc->pressure->get_boundary_type(id);
+        for(unsigned int q = 0; q < x.n_q_points; ++q)
+        {
+          scalar const value_m = IncNS::calculate_interior_value(q, p_m, OperatorType::full);
+          scalar const value_p =
+            use_bc ? IncNS::calculate_exterior_value<dim, Number>(
+                       value_m, q, p_m, OperatorType::full, type, id, bc->pressure, time, 1.0) :
+                     value_m;
+          scalar const flux = 0.5 * (value_m + value_p);
+          vector const n    = x.normal_vector(q);
+          vector const zq   = z_m.get_value(q);
+          x.submit_gradient(coefficient_tensor(
+                              [&](tensor const & G) { return flux * (nanson(G, n) * zq); }),
+                            q);
+        }
+        x.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+      });
+    X_bar.compress(dealii::VectorOperation::add);
+  }
+
+  // velocity divergence term, z in the pressure space
+  void
+  divergence_derivative_transpose(VectorType &       X_bar,
+                                  VectorType const & u,
+                                  VectorType const & z,
+                                  double const       time) const
+  {
+    auto const &       mf     = fluid->pde_operator->get_matrix_free();
+    bool const         use_bc = fluid->pde_operator->get_parameters().divu_use_boundary_data;
+    unsigned int const du = dof_u(), dp = dof_p(), qi = quad();
+    GhostGuard const   g1(u), g2(z);
+    CellIntegrator     vc(mf, du, qi), xc(mf, du, qi);
+    CellIntegratorP    zc(mf, dp, qi);
+    FaceIntegratorU    u_m(mf, true, du, qi), u_p(mf, false, du, qi), x(mf, true, du, qi);
+    FaceIntegratorP    z_m(mf, true, dp, qi), z_p(mf, false, dp, qi);
+
+    for_all_batches(
+      [&](unsigned int const c) {
+        vc.reinit(c), xc.reinit(c), zc.reinit(c);
+        vc.gather_evaluate(u, dealii::EvaluationFlags::values);
+        zc.gather_evaluate(z, dealii::EvaluationFlags::gradients);
+        for(unsigned int q = 0; q < xc.n_q_points; ++q)
+        {
+          vector const w  = vc.get_value(q);
+          vector const gz = zc.get_gradient(q);
+          xc.submit_gradient(coefficient_tensor([&](tensor const & G) {
+                               return -((trace(G) * w - G * w) * gz);
+                             }),
+                             q);
+        }
+        xc.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+      },
+      [&](unsigned int const f) {
+        u_m.reinit(f), u_p.reinit(f), x.reinit(f), z_m.reinit(f), z_p.reinit(f);
+        u_m.gather_evaluate(u, dealii::EvaluationFlags::values);
+        u_p.gather_evaluate(u, dealii::EvaluationFlags::values);
+        z_m.gather_evaluate(z, dealii::EvaluationFlags::values);
+        z_p.gather_evaluate(z, dealii::EvaluationFlags::values);
+        for(unsigned int q = 0; q < x.n_q_points; ++q)
+        {
+          vector const n   = x.normal_vector(q);
+          vector const avg = 0.5 * (u_m.get_value(q) + u_p.get_value(q));
+          scalar const jz  = z_m.get_value(q) - z_p.get_value(q);
+          x.submit_gradient(coefficient_tensor(
+                              [&](tensor const & G) { return (avg * nanson(G, n)) * jz; }),
+                            q);
+        }
+        x.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+      },
+      [&](unsigned int const f) {
+        u_m.reinit(f), x.reinit(f), z_m.reinit(f);
+        u_m.gather_evaluate(u, dealii::EvaluationFlags::values);
+        z_m.gather_evaluate(z, dealii::EvaluationFlags::values);
+        auto const id   = mf.get_boundary_id(f);
+        auto const type = bc->velocity->get_boundary_type(id);
+        for(unsigned int q = 0; q < x.n_q_points; ++q)
+        {
+          vector const value_m = IncNS::calculate_interior_value(q, u_m, OperatorType::full);
+          vector const value_p =
+            use_bc ? IncNS::calculate_exterior_value<dim, Number>(
+                       value_m, q, u_m, OperatorType::full, type, id, bc->velocity, time) :
+                     value_m;
+          vector const avg = 0.5 * (value_m + value_p);
+          vector const n   = x.normal_vector(q);
+          scalar const zq  = z_m.get_value(q);
+          x.submit_gradient(coefficient_tensor(
+                              [&](tensor const & G) { return (avg * nanson(G, n)) * zq; }),
+                            q);
+        }
+        x.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+      });
+    X_bar.compress(dealii::VectorOperation::add);
+  }
+
+  /*
+   * Transpose of the derivative of the viscous penalty parameter tau = S / V (per cell, owned and
+   * ghost cells): X_bar += tau_bar [ (1/V) sum_F w_F int div_Gamma(phi) ds - S/V^2 int div(phi) ].
+   */
+  void
+  penalty_parameter_derivative_transpose(VectorType &                          X_bar,
+                                         dealii::AlignedVector<scalar> const & tau_bar) const
+  {
+    auto const &       mf      = fluid->pde_operator->get_matrix_free();
+    unsigned int const du      = dof_u();
+    unsigned int const n       = mf.n_cell_batches() + mf.n_ghost_cell_batches();
+    auto const &       fe      = mf.get_dof_handler(du).get_fe();
+    unsigned int const degree  = fe.degree;
+    auto const &       mapping = *mf.get_mapping_info().mapping;
+    auto const ref        = mf.get_dof_handler(du).get_triangulation().get_reference_cells()[0];
+    auto const quadrature = ref.get_gauss_type_quadrature(degree + 1);
+    auto const face_quadrature = ref.face_reference_cell(0).get_gauss_type_quadrature(degree + 1);
+    dealii::FEValues<dim>     fe_values(mapping,
+                                    fe,
+                                    quadrature,
+                                    dealii::update_JxW_values | dealii::update_gradients);
+    dealii::FEFaceValues<dim> fe_face_values(mapping,
+                                             fe,
+                                             face_quadrature,
+                                             dealii::update_JxW_values | dealii::update_gradients |
+                                               dealii::update_normal_vectors);
+    dealii::FEValuesExtractors::Vector const     ext(0);
+    std::vector<dealii::types::global_dof_index> dof_indices(fe.dofs_per_cell);
+    std::vector<double>                          local(fe.dofs_per_cell);
+
+    for(unsigned int i = 0; i < n; ++i)
+      for(unsigned int v = 0; v < mf.n_active_entries_per_cell_batch(i); ++v)
+      {
+        double const tb = tau_bar[i][v];
+        if(tb == 0.0)
+          continue;
+        auto const cell = mf.get_cell_iterator(i, v, du);
+        fe_values.reinit(cell);
+        double volume = 0, surface = 0;
+        for(unsigned int q = 0; q < quadrature.size(); ++q)
+          volume += fe_values.JxW(q);
+        std::fill(local.begin(), local.end(), 0.0);
+        for(unsigned int const f : cell->face_indices())
+        {
+          fe_face_values.reinit(cell, f);
+          double const factor =
+            (cell->at_boundary(f) and not(cell->has_periodic_neighbor(f))) ? 1. : 0.5;
+          for(unsigned int q = 0; q < face_quadrature.size(); ++q)
+          {
+            surface += factor * fe_face_values.JxW(q);
+            auto const & nq = fe_face_values.normal_vector(q);
+            for(unsigned int j = 0; j < fe.dofs_per_cell; ++j)
+            {
+              auto const gj = fe_face_values[ext].gradient(j, q);
+              local[j] += tb / volume * factor * fe_face_values.JxW(q) * (trace(gj) - nq * (gj * nq));
+            }
+          }
+        }
+        for(unsigned int q = 0; q < quadrature.size(); ++q)
+          for(unsigned int j = 0; j < fe.dofs_per_cell; ++j)
+            local[j] -=
+              tb * surface / (volume * volume) * fe_values.JxW(q) * fe_values[ext].divergence(j, q);
+        cell->get_dof_indices(dof_indices);
+        for(unsigned int j = 0; j < fe.dofs_per_cell; ++j)
+          X_bar(dof_indices[j]) += local[j];
+      }
+    X_bar.compress(dealii::VectorOperation::add);
+  }
+
+  /*
+   * Transpose of the derivatives of the divergence / continuity penalty parameters (owned and ghost
+   * cells): dtau = f (a dV + b dI), dV = int div(dx) dx, dI = int |u_pen| div(dx) dx.
+   */
+  void
+  penalty_terms_parameter_derivative_transpose(VectorType &                          X_bar,
+                                               dealii::AlignedVector<scalar> const & tau_bar,
+                                               VectorType const &                    u_pen,
+                                               bool const continuity) const
+  {
+    auto const &       param = fluid->pde_operator->get_parameters();
+    auto const &       mf    = fluid->pde_operator->get_matrix_free();
+    unsigned int const du    = dof_u();
+    unsigned int const n     = mf.n_cell_batches() + mf.n_ghost_cell_batches();
+    auto const element_type  = get_element_type(mf.get_dof_handler(du).get_triangulation());
+    bool const convective =
+      param.type_penalty_parameter == IncNS::TypePenaltyParameter::ConvectiveTerm or
+      param.type_penalty_parameter == IncNS::TypePenaltyParameter::ViscousAndConvectiveTerms;
+    bool const viscous =
+      param.type_penalty_parameter == IncNS::TypePenaltyParameter::ViscousTerm or
+      param.type_penalty_parameter == IncNS::TypePenaltyParameter::ViscousAndConvectiveTerms;
+    double const factor =
+      continuity ? param.continuity_penalty_factor : param.divergence_penalty_factor;
+    scalar const     nu = dealii::make_vectorized_array<Number>(param.viscosity);
+    GhostGuard const g1(u_pen);
+
+    CellIntegrator vel(mf, du, quad()), x(mf, du, quad());
+    for(unsigned int c = 0; c < n; ++c)
+    {
+      vel.reinit(c), x.reinit(c);
+      vel.read_dof_values(u_pen);
+      vel.evaluate(dealii::EvaluationFlags::values);
+      scalar V = scalar(0.), I = scalar(0.);
+      for(unsigned int q = 0; q < vel.n_q_points; ++q)
+      {
+        V += vel.JxW(q);
+        I += vel.JxW(q) * vel.get_value(q).norm();
+      }
+      scalar const U     = I / V;
+      scalar const h_eff = calculate_high_order_element_length(
+        calculate_characteristic_element_length(V, dim, element_type), param.degree_u, true);
+      // dU = (dI - U dV) / V, dh_eff = h_eff dV / (dim V)
+      scalar a = scalar(0.), b = scalar(0.);
+      if(continuity)
+      {
+        if(convective)
+          a += -U / V, b += 1. / V;
+        if(viscous)
+          a += -nu / (h_eff * double(dim) * V);
+      }
+      else if(convective)
+      {
+        a += -U * h_eff / V + U * h_eff / (double(dim) * V);
+        b += h_eff / V;
+      }
+      scalar const tb = factor * tau_bar[c];
+      for(unsigned int q = 0; q < vel.n_q_points; ++q)
+      {
+        tensor       H;
+        scalar const s = tb * (a + b * vel.get_value(q).norm());
+        for(unsigned int d = 0; d < dim; ++d)
+          H[d][d] = s;
+        x.submit_gradient(H, q);
+      }
+      x.integrate(dealii::EvaluationFlags::gradients);
+      x.distribute_local_to_global(X_bar);
+    }
+    X_bar.compress(dealii::VectorOperation::add);
+  }
+
+  // viscous term (see viscous_derivative), penalty parameter chain included
+  void
+  viscous_derivative_transpose(VectorType &       X_bar,
+                               VectorType const & u,
+                               VectorType const & z,
+                               double const       time) const
+  {
+    auto const         kernel = fluid->pde_operator->get_viscous_kernel();
+    auto const &       kdata  = kernel->get_data();
+    auto const &       mf     = fluid->pde_operator->get_matrix_free();
+    unsigned int const du = dof_u(), qi = quad();
+    bool const         divergence_form =
+      kdata.formulation_viscous_term == IncNS::FormulationViscousTerm::DivergenceFormulation;
+    bool const symmetrized_penalty =
+      divergence_form and
+      kdata.penalty_term_div_formulation == IncNS::PenaltyTermDivergenceFormulation::Symmetrized;
+    scalar const nu = dealii::make_vectorized_array<Number>(kdata.viscosity);
+    Number const factor =
+      IP::get_penalty_factor<dim, Number>(mf.get_dof_handler(du).get_fe().degree,
+                                          get_element_type(mf.get_dof_handler(du).get_triangulation()),
+                                          kdata.IP_factor);
+    dealii::AlignedVector<scalar> tau_cell, dtau_cell, tau_bar = zero_cell_data();
+    {
+      VectorType zero;
+      fluid->pde_operator->initialize_vector_velocity(zero);
+      penalty_parameter_derivative(tau_cell, dtau_cell, zero);
+    }
+
+    auto const F = [divergence_form](tensor const & A) {
+      return divergence_form ? tensor(A + transpose(A)) : A;
+    };
+    auto const P = [symmetrized_penalty](vector const & J, vector const & n) {
+      return symmetrized_penalty ? vector(J + (J * n) * n) : J;
+    };
+    auto const dP = [symmetrized_penalty](vector const & J, vector const & n, vector const & dn) {
+      return symmetrized_penalty ? vector((J * dn) * n + (J * n) * dn) : vector();
+    };
+    auto const normal_derivative = [](tensor const & G, vector const & n) {
+      return vector(-(transpose(G) * n) + (n * (G * n)) * n);
+    };
+    auto const div_gamma = [](tensor const & G, vector const & n) {
+      return trace(G) - n * (G * n);
+    };
+    tensor const O;
+    auto const   flags = dealii::EvaluationFlags::values | dealii::EvaluationFlags::gradients;
+
+    GhostGuard const g1(u), g2(z);
+    CellIntegrator   vc(mf, du, qi), zc(mf, du, qi), xc(mf, du, qi);
+    FaceIntegratorU  u_m(mf, true, du, qi), u_p(mf, false, du, qi);
+    FaceIntegratorU  z_m(mf, true, du, qi), z_p(mf, false, du, qi);
+    FaceIntegratorU  x_m(mf, true, du, qi), x_p(mf, false, du, qi);
+
+    for_all_batches(
+      [&](unsigned int const c) {
+        vc.reinit(c), zc.reinit(c), xc.reinit(c);
+        vc.gather_evaluate(u, dealii::EvaluationFlags::gradients);
+        zc.gather_evaluate(z, dealii::EvaluationFlags::gradients);
+        for(unsigned int q = 0; q < vc.n_q_points; ++q)
+        {
+          tensor const gu = vc.get_gradient(q);
+          tensor const gz = zc.get_gradient(q);
+          tensor const Fu = nu * F(gu);
+          xc.submit_gradient(coefficient_tensor([&](tensor const & G) {
+                               return scalar_product(-nu * F(gu * G) - Fu * transpose(G) +
+                                                       trace(G) * Fu,
+                                                     gz);
+                             }),
+                             q);
+        }
+        xc.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+      },
+      [&](unsigned int const f) {
+        u_m.reinit(f), u_p.reinit(f), z_m.reinit(f), z_p.reinit(f), x_m.reinit(f), x_p.reinit(f);
+        u_m.gather_evaluate(u, flags);
+        u_p.gather_evaluate(u, flags);
+        z_m.gather_evaluate(z, flags);
+        z_p.gather_evaluate(z, flags);
+
+        scalar const t_m = u_m.read_cell_data(tau_cell), t_p = u_p.read_cell_data(tau_cell);
+        scalar const tau = std::max(t_m, t_p) * factor;
+        scalar       w_m, w_p;
+        for(unsigned int l = 0; l < scalar::size(); ++l)
+        {
+          double const tol = 1.e-10 * std::max(std::abs(t_m[l]), std::abs(t_p[l]));
+          w_m[l] = t_m[l] > t_p[l] + tol ? 1. : t_p[l] > t_m[l] + tol ? 0. : 0.5;
+          w_p[l] = 1. - w_m[l];
+        }
+        scalar c = scalar(0.);
+        for(unsigned int q = 0; q < u_m.n_q_points; ++q)
+        {
+          vector const n   = u_m.normal_vector(q);
+          vector const v_m = u_m.get_value(q), v_p = u_p.get_value(q);
+          tensor const g_m = u_m.get_gradient(q), g_p = u_p.get_gradient(q);
+          vector const J   = v_m - v_p;
+          vector const zj  = z_m.get_value(q) - z_p.get_value(q);
+          tensor const gzm = z_m.get_gradient(q), gzp = z_p.get_gradient(q);
+          tensor const T   = kernel->calculate_gradient_flux(v_m, v_p, n, nu);
+          vector const flux = nu * 0.5 * (F(g_m) * n + F(g_p) * n) - nu * tau * P(J, n);
+
+          auto const E = [&](tensor const & G_m, tensor const & G_p, scalar const & dtau) {
+            vector const dn   = normal_derivative(G_m, n);
+            scalar const dsds = div_gamma(G_m, n);
+            tensor const dT   = kernel->calculate_gradient_flux(v_m, v_p, dn, nu);
+            vector const dflux =
+              nu * 0.5 * (-F(g_m * G_m) * n + F(g_m) * dn - F(g_p * G_p) * n + F(g_p) * dn) -
+              nu * dtau * P(J, n) - nu * tau * dP(J, n, dn);
+            return scalar_product(dT - T * transpose(G_m) + dsds * T, gzm) +
+                   scalar_product(dT - T * transpose(G_p) + dsds * T, gzp) -
+                   (dflux + dsds * flux) * zj;
+          };
+          x_m.submit_gradient(coefficient_tensor(
+                                [&](tensor const & G) { return E(G, O, scalar(0.)); }),
+                              q);
+          x_p.submit_gradient(coefficient_tensor(
+                                [&](tensor const & G) { return E(O, G, scalar(0.)); }),
+                              q);
+          c += u_m.JxW(q) * E(O, O, scalar(1.));
+        }
+        x_m.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+        x_p.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+        add_cell_data(tau_bar, u_m, factor * w_m * c);
+        add_cell_data(tau_bar, u_p, factor * w_p * c);
+      },
+      [&](unsigned int const f) {
+        u_m.reinit(f), z_m.reinit(f), x_m.reinit(f);
+        u_m.gather_evaluate(u, flags);
+        z_m.gather_evaluate(z, flags);
+        scalar const tau  = u_m.read_cell_data(tau_cell) * factor;
+        auto const   id   = mf.get_boundary_id(f);
+        auto const   type = bc->velocity->get_boundary_type(id);
+        scalar       c    = scalar(0.);
+        for(unsigned int q = 0; q < u_m.n_q_points; ++q)
+        {
+          vector const n   = u_m.normal_vector(q);
+          vector const v_m = IncNS::calculate_interior_value(q, u_m, OperatorType::full);
+          vector const v_p = IncNS::calculate_exterior_value<dim, Number>(
+            v_m, q, u_m, OperatorType::full, type, id, bc->velocity, time);
+          vector const J    = v_m - v_p;
+          tensor const g_m  = u_m.get_gradient(q);
+          vector const ng_m = F(g_m) * n;
+          vector const ng_p = IncNS::calculate_exterior_normal_gradient<dim, Number>(
+            ng_m, q, u_m, OperatorType::full, type, id, bc->velocity, time,
+            kdata.variable_normal_vector);
+          tensor const T    = kernel->calculate_gradient_flux(v_m, v_p, n, nu);
+          vector const flux = nu * 0.5 * (ng_m + ng_p) - nu * tau * P(J, n);
+          vector const zq   = z_m.get_value(q);
+          tensor const gz   = z_m.get_gradient(q);
+
+          auto const E = [&](tensor const & G, scalar const & dtau) {
+            vector const dn    = normal_derivative(G, n);
+            scalar const dsds  = div_gamma(G, n);
+            vector const dng_m = -F(g_m * G) * n + F(g_m) * dn;
+            vector const dng_p = IncNS::calculate_exterior_normal_gradient<dim, Number>(
+              dng_m, q, u_m, OperatorType::homogeneous, type, id, bc->velocity, time,
+              kdata.variable_normal_vector);
+            tensor const dT    = kernel->calculate_gradient_flux(v_m, v_p, dn, nu);
+            vector const dflux = nu * 0.5 * (dng_m + dng_p) - nu * dtau * P(J, n) -
+                                 nu * tau * dP(J, n, dn);
+            return scalar_product(dT - T * transpose(G) + dsds * T, gz) -
+                   (dflux + dsds * flux) * zq;
+          };
+          x_m.submit_gradient(coefficient_tensor(
+                                [&](tensor const & G) { return E(G, scalar(0.)); }),
+                              q);
+          c += u_m.JxW(q) * E(O, scalar(1.));
+        }
+        x_m.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+        add_cell_data(tau_bar, u_m, factor * c);
+      });
+    X_bar.compress(dealii::VectorOperation::add);
+    penalty_parameter_derivative_transpose(X_bar, tau_bar);
+  }
+
+  // convective term of one history velocity u (see convective_derivative), z scaled by the caller
+  void
+  convective_derivative_transpose(VectorType &       X_bar,
+                                  VectorType &       W_bar,
+                                  VectorType const & u,
+                                  VectorType const & z,
+                                  double const       time) const
+  {
+    auto const         kernel = fluid->pde_operator->get_convective_kernel();
+    auto const &       kdata  = kernel->get_data();
+    auto const &       param  = fluid->pde_operator->get_parameters();
+    auto const &       mf     = fluid->pde_operator->get_matrix_free();
+    unsigned int const du     = dof_u();
+    unsigned int const qi     = fluid->pde_operator->get_quad_index_velocity_overintegration();
+    Number const       upwind = kdata.upwind_factor;
+    VectorType const & w_vec  = kernel->get_grid_velocity();
+
+    auto const normal_derivative = [](tensor const & G, vector const & n) {
+      return vector(-(transpose(G) * n) + (n * (G * n)) * n);
+    };
+    auto const div_gamma = [](tensor const & G, vector const & n) {
+      return trace(G) - n * (G * n);
+    };
+    double const tol  = kink_tolerance;
+    auto const   sign = [tol](scalar const & a, scalar const & scale) {
+      scalar sgn;
+      for(unsigned int l = 0; l < scalar::size(); ++l)
+        sgn[l] = std::abs(a[l]) <= tol * std::max<Number>(1., scale[l]) ? 0. :
+                 (a[l] > 0 ? 1. : -1.);
+      return sgn;
+    };
+    tensor const O;
+    vector const o;
+
+    GhostGuard const g1(u), g2(z), g3(w_vec);
+    CellIntegrator   vc(mf, du, qi), zc(mf, du, qi), wc(mf, du, qi), xc(mf, du, qi);
+    FaceIntegratorU  u_m(mf, true, du, qi), u_p(mf, false, du, qi), z_m(mf, true, du, qi),
+      z_p(mf, false, du, qi), w(mf, true, du, qi), x(mf, true, du, qi), dw(mf, true, du, qi);
+
+    for_all_batches(
+      [&](unsigned int const c) {
+        vc.reinit(c), zc.reinit(c), wc.reinit(c), xc.reinit(c);
+        vc.gather_evaluate(u, dealii::EvaluationFlags::values | dealii::EvaluationFlags::gradients);
+        zc.gather_evaluate(z, dealii::EvaluationFlags::values);
+        wc.gather_evaluate(w_vec, dealii::EvaluationFlags::values);
+        for(unsigned int q = 0; q < vc.n_q_points; ++q)
+        {
+          tensor const gu = vc.get_gradient(q);
+          vector const r  = vc.get_value(q) - wc.get_value(q);
+          vector const zq = zc.get_value(q);
+          xc.submit_gradient(coefficient_tensor([&](tensor const & G) {
+                               return (-(gu * G) * r + trace(G) * (gu * r)) * zq;
+                             }),
+                             q);
+          wc.submit_value(-(transpose(gu) * zq), q);
+        }
+        xc.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+        wc.integrate_scatter(dealii::EvaluationFlags::values, W_bar);
+      },
+      [&](unsigned int const f) {
+        u_m.reinit(f), u_p.reinit(f), z_m.reinit(f), z_p.reinit(f), w.reinit(f), x.reinit(f),
+          dw.reinit(f);
+        u_m.gather_evaluate(u, dealii::EvaluationFlags::values);
+        u_p.gather_evaluate(u, dealii::EvaluationFlags::values);
+        z_m.gather_evaluate(z, dealii::EvaluationFlags::values);
+        z_p.gather_evaluate(z, dealii::EvaluationFlags::values);
+        w.gather_evaluate(w_vec, dealii::EvaluationFlags::values);
+        for(unsigned int q = 0; q < u_m.n_q_points; ++q)
+        {
+          vector const n   = u_m.normal_vector(q);
+          vector const v_m = u_m.get_value(q), v_p = u_p.get_value(q), wq = w.get_value(q);
+          vector const zm = z_m.get_value(q), zp = z_p.get_value(q);
+          vector const avg  = 0.5 * (v_m + v_p);
+          vector const J    = v_m - v_p;
+          scalar const a    = avg * n - wq * n;
+          scalar const sgn  = sign(a, avg.norm() + wq.norm());
+          vector const flux = a * avg + 0.5 * upwind * std::abs(a) * J;
+
+          auto const E = [&](tensor const & G, vector const & dwq) {
+            vector const dn    = normal_derivative(G, n);
+            scalar const dsds  = div_gamma(G, n);
+            scalar const da    = avg * dn - dwq * n - wq * dn;
+            vector const dflux = da * avg + 0.5 * upwind * sgn * da * J;
+            return (dflux - da * v_m + dsds * (flux - a * v_m)) * zm +
+                   (-dflux + da * v_p + dsds * (-flux + a * v_p)) * zp;
+          };
+          x.submit_gradient(coefficient_tensor([&](tensor const & G) { return E(G, o); }), q);
+          dw.submit_value(coefficient_vector([&](vector const & e) { return E(O, e); }), q);
+        }
+        x.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+        dw.integrate_scatter(dealii::EvaluationFlags::values, W_bar);
+      },
+      [&](unsigned int const f) {
+        u_m.reinit(f), z_m.reinit(f), w.reinit(f), x.reinit(f), dw.reinit(f);
+        u_m.gather_evaluate(u, dealii::EvaluationFlags::values);
+        z_m.gather_evaluate(z, dealii::EvaluationFlags::values);
+        w.gather_evaluate(w_vec, dealii::EvaluationFlags::values);
+        auto const id      = mf.get_boundary_id(f);
+        auto const type    = bc->velocity->get_boundary_type(id);
+        bool const outflow = type == IncNS::BoundaryTypeU::Neumann and kdata.use_outflow_bc;
+        for(unsigned int q = 0; q < u_m.n_q_points; ++q)
+        {
+          vector const n   = u_m.normal_vector(q);
+          vector const v_m = u_m.get_value(q), wq = w.get_value(q), zq = z_m.get_value(q);
+          vector const v_p = IncNS::calculate_exterior_value_convective<dim, Number>(
+            v_m, q, u_m, OperatorType::full, type, param.type_dirichlet_bc_convective, id,
+            bc->velocity, time);
+          vector const avg = 0.5 * (v_m + v_p);
+          vector const J   = v_m - v_p;
+          scalar const a   = avg * n - wq * n;
+          scalar       sgn = sign(a, avg.norm() + wq.norm());
+          if(interface_upwind_mean and type == IncNS::BoundaryTypeU::DirichletCached)
+            sgn = scalar(0.);
+          scalar indicator = scalar(1.);
+          if(outflow)
+            for(unsigned int l = 0; l < scalar::size(); ++l)
+              indicator[l] = a[l] < 0. ? 0. : 1.;
+          vector const flux = indicator * (a * avg + 0.5 * upwind * std::abs(a) * J);
+
+          auto const E = [&](tensor const & G, vector const & dwq) {
+            vector const dn   = normal_derivative(G, n);
+            scalar const dsds = div_gamma(G, n);
+            vector       dv_p;
+            if(type == IncNS::BoundaryTypeU::Symmetry)
+              dv_p = -2. * ((v_m * dn) * n + (v_m * n) * dn);
+            vector const davg = 0.5 * dv_p;
+            scalar const da   = davg * n + avg * dn - dwq * n - wq * dn;
+            vector const dflux =
+              indicator *
+              (da * avg + a * davg + 0.5 * upwind * (sgn * da * J - std::abs(a) * dv_p));
+            return (dflux - da * v_m + dsds * (flux - a * v_m)) * zq;
+          };
+          x.submit_gradient(coefficient_tensor([&](tensor const & G) { return E(G, o); }), q);
+          dw.submit_value(coefficient_vector([&](vector const & e) { return E(O, e); }), q);
+        }
+        x.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+        dw.integrate_scatter(dealii::EvaluationFlags::values, W_bar);
+      });
+    X_bar.compress(dealii::VectorOperation::add);
+    W_bar.compress(dealii::VectorOperation::add);
+  }
+
+  // divergence penalty term (see divergence_penalty_derivative)
+  void
+  divergence_penalty_derivative_transpose(VectorType &       X_bar,
+                                          VectorType const & u,
+                                          VectorType const & u_pen,
+                                          VectorType const & z) const
+  {
+    auto const &                  mf = fluid->pde_operator->get_matrix_free();
+    unsigned int const            du = dof_u(), qi = quad();
+    dealii::AlignedVector<scalar> tau, dtau, tau_bar = zero_cell_data();
+    {
+      VectorType zero;
+      fluid->pde_operator->initialize_vector_velocity(zero);
+      penalty_terms_parameter_derivative(tau, dtau, u_pen, zero, false);
+    }
+    tensor const     O;
+    GhostGuard const g1(u), g2(z);
+    CellIntegrator   vc(mf, du, qi), zc(mf, du, qi), xc(mf, du, qi);
+    for_all_batches(
+      [&](unsigned int const c) {
+        vc.reinit(c), zc.reinit(c), xc.reinit(c);
+        vc.gather_evaluate(u, dealii::EvaluationFlags::gradients);
+        zc.gather_evaluate(z, dealii::EvaluationFlags::gradients);
+        scalar const t  = tau[c];
+        scalar       cb = scalar(0.);
+        for(unsigned int q = 0; q < vc.n_q_points; ++q)
+        {
+          tensor const gu   = vc.get_gradient(q);
+          tensor const gz   = zc.get_gradient(q);
+          scalar const divu = trace(gu);
+          auto const   E    = [&](tensor const & G, scalar const & dt) {
+            tensor       T = -t * divu * transpose(G);
+            scalar const s = dt * divu - t * trace(gu * G) + t * divu * trace(G);
+            for(unsigned int d = 0; d < dim; ++d)
+              T[d][d] += s;
+            return scalar_product(T, gz);
+          };
+          xc.submit_gradient(coefficient_tensor(
+                               [&](tensor const & G) { return E(G, scalar(0.)); }),
+                             q);
+          cb += vc.JxW(q) * E(O, scalar(1.));
+        }
+        tau_bar[c] += cb;
+        xc.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+      },
+      {},
+      {});
+    X_bar.compress(dealii::VectorOperation::add);
+    penalty_terms_parameter_derivative_transpose(X_bar, tau_bar, u_pen, false);
+  }
+
+  // continuity penalty term (see continuity_penalty_derivative)
+  void
+  continuity_penalty_derivative_transpose(VectorType &       X_bar,
+                                          VectorType const & u,
+                                          VectorType const & u_pen,
+                                          VectorType const & z,
+                                          double const       time) const
+  {
+    auto const &       param  = fluid->pde_operator->get_parameters();
+    auto const &       mf     = fluid->pde_operator->get_matrix_free();
+    unsigned int const du     = dof_u(), qi = quad();
+    bool const         normal = param.continuity_penalty_components ==
+                        IncNS::ContinuityPenaltyComponents::Normal;
+    bool const                    use_bc = param.continuity_penalty_use_boundary_data;
+    dealii::AlignedVector<scalar> tau, dtau, tau_bar = zero_cell_data();
+    {
+      VectorType zero;
+      fluid->pde_operator->initialize_vector_velocity(zero);
+      penalty_terms_parameter_derivative(tau, dtau, u_pen, zero, true);
+    }
+    auto const normal_derivative = [](tensor const & G, vector const & n) {
+      return vector(-(transpose(G) * n) + (n * (G * n)) * n);
+    };
+    auto const div_gamma = [](tensor const & G, vector const & n) {
+      return trace(G) - n * (G * n);
+    };
+    auto const fluxes = [&](vector const & J, vector const & n, tensor const & G, scalar const & t,
+                            scalar const & dt) {
+      vector const dn   = normal_derivative(G, n);
+      vector const flux = normal ? vector(t * (J * n) * n) : vector(t * J);
+      vector const dflux =
+        normal ? vector(dt * (J * n) * n + t * ((J * dn) * n + (J * n) * dn)) : vector(dt * J);
+      return vector(dflux + div_gamma(G, n) * flux);
+    };
+    tensor const     O;
+    GhostGuard const g1(u), g2(z);
+    FaceIntegratorU  u_m(mf, true, du, qi), u_p(mf, false, du, qi), z_m(mf, true, du, qi),
+      z_p(mf, false, du, qi), x(mf, true, du, qi);
+
+    for_all_batches(
+      {},
+      [&](unsigned int const f) {
+        u_m.reinit(f), u_p.reinit(f), z_m.reinit(f), z_p.reinit(f), x.reinit(f);
+        u_m.gather_evaluate(u, dealii::EvaluationFlags::values);
+        u_p.gather_evaluate(u, dealii::EvaluationFlags::values);
+        z_m.gather_evaluate(z, dealii::EvaluationFlags::values);
+        z_p.gather_evaluate(z, dealii::EvaluationFlags::values);
+        scalar const t = 0.5 * (u_m.read_cell_data(tau) + u_p.read_cell_data(tau));
+        scalar       c = scalar(0.);
+        for(unsigned int q = 0; q < x.n_q_points; ++q)
+        {
+          vector const n  = x.normal_vector(q);
+          vector const J  = u_m.get_value(q) - u_p.get_value(q);
+          vector const zj = z_m.get_value(q) - z_p.get_value(q);
+          x.submit_gradient(coefficient_tensor([&](tensor const & G) {
+                              return fluxes(J, n, G, t, scalar(0.)) * zj;
+                            }),
+                            q);
+          c += x.JxW(q) * (fluxes(J, n, O, t, scalar(1.)) * zj);
+        }
+        x.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+        add_cell_data(tau_bar, u_m, 0.5 * c);
+        add_cell_data(tau_bar, u_p, 0.5 * c);
+      },
+      [&](unsigned int const f) {
+        if(not use_bc)
+          return;
+        u_m.reinit(f), z_m.reinit(f), x.reinit(f);
+        u_m.gather_evaluate(u, dealii::EvaluationFlags::values);
+        z_m.gather_evaluate(z, dealii::EvaluationFlags::values);
+        auto const   id   = mf.get_boundary_id(f);
+        auto const   type = bc->velocity->get_boundary_type(id);
+        scalar const t    = u_m.read_cell_data(tau);
+        scalar       c    = scalar(0.);
+        for(unsigned int q = 0; q < x.n_q_points; ++q)
+        {
+          vector const n   = x.normal_vector(q);
+          vector const v_m = IncNS::calculate_interior_value(q, u_m, OperatorType::full);
+          vector const v_p = IncNS::calculate_exterior_value<dim, Number>(
+            v_m, q, u_m, OperatorType::full, type, id, bc->velocity, time);
+          vector const J  = v_m - v_p;
+          vector const zq = z_m.get_value(q);
+          x.submit_gradient(coefficient_tensor([&](tensor const & G) {
+                              return fluxes(J, n, G, t, scalar(0.)) * zq;
+                            }),
+                            q);
+          c += x.JxW(q) * (fluxes(J, n, O, t, scalar(1.)) * zq);
+        }
+        x.integrate_scatter(dealii::EvaluationFlags::gradients, X_bar);
+        add_cell_data(tau_bar, u_m, c);
+      });
+    X_bar.compress(dealii::VectorOperation::add);
+    penalty_terms_parameter_derivative_transpose(X_bar, tau_bar, u_pen, true);
+  }
+
+  /*
+   * Transpose of dR/dx of the coupled step: X_bar, W_bar (velocity space) such that
+   * <z_u, dR_u> + <z_p, dR_p> = <X_bar, dX> + <W_bar, dW>.
+   */
+  void
+  residual_derivative_transpose(VectorType &       X_bar,
+                                VectorType &       W_bar,
+                                StepState const &  state,
+                                VectorType const & z_u,
+                                VectorType const & z_p) const
+  {
+    auto const & param = fluid->pde_operator->get_parameters();
+    auto const & ti    = *fluid->time_integrator;
+    double const time  = ti.get_next_time();
+    double const dt    = ti.get_time_step_size();
+    fluid->pde_operator->initialize_vector_velocity(X_bar);
+    fluid->pde_operator->initialize_vector_velocity(W_bar);
+
+    VectorType c(*state.velocity);
+    c *= ti.get_scaling_factor_time_derivative_term();
+    for(unsigned int i = 0; i < state.history.size(); ++i)
+      c.add(-ti.get_bdf_coefficient(i) / dt, *state.history[i]);
+    mass_derivative_transpose(X_bar, c, z_u);
+
+    if(param.convective_problem())
+      for(unsigned int i = 0; i < state.history.size(); ++i)
+      {
+        VectorType zi(z_u);
+        zi *= ti.get_extrapolation_coefficient(i);
+        convective_derivative_transpose(X_bar, W_bar, *state.history[i], zi, time);
+      }
+    if(param.viscous_problem())
+      viscous_derivative_transpose(X_bar, *state.velocity, z_u, time);
+    if(param.use_divergence_penalty)
+      divergence_penalty_derivative_transpose(X_bar, *state.velocity, *state.velocity_penalty, z_u);
+    if(param.use_continuity_penalty)
+      continuity_penalty_derivative_transpose(
+        X_bar, *state.velocity, *state.velocity_penalty, z_u, time);
+    gradient_derivative_transpose(X_bar, *state.pressure, z_u, time);
+
+    VectorType zp(z_p);
+    zp *= -1.0;
+    divergence_derivative_transpose(X_bar, *state.velocity, zp, time);
+  }
+
+  /*
+   * Transpose of traction_derivative: X_bar += (dT/dx)^T s. The forward writes the nodal values
+   * face by face with set_dof_values (all dofs of the cell, last face wins); the transpose runs
+   * over the faces in reverse order and consumes the dual values it has used. Point values: the
+   * coefficients are divided by JxW before submit_gradient.
+   */
+  void
+  traction_derivative_transpose(VectorType &       X_bar,
+                                VectorType const & s_in,
+                                VectorType const & u,
+                                VectorType const & p,
+                                VectorType const & u_pen) const
+  {
+    auto const &       op     = *fluid->pde_operator;
+    auto const &       param  = op.get_parameters();
+    auto const         kernel = op.get_viscous_kernel();
+    auto const &       kdata  = kernel->get_data();
+    auto const &       mf     = op.get_matrix_free();
+    unsigned int const du     = dof_u();
+    unsigned int const dp     = dof_p();
+    unsigned int const qn     = op.get_quad_index_velocity_nodal_points();
+    bool const         flux   = op.get_interface_traction_flux();
+    bool const         conti  = flux and op.use_continuity_penalty_in_traction();
+    bool const         symmetrized =
+      kdata.formulation_viscous_term == IncNS::FormulationViscousTerm::DivergenceFormulation and
+      kdata.penalty_term_div_formulation == IncNS::PenaltyTermDivergenceFormulation::Symmetrized;
+    scalar const nu  = dealii::make_vectorized_array<Number>(kdata.viscosity);
+    Number const rho = param.density;
+    Number const factor =
+      IP::get_penalty_factor<dim, Number>(mf.get_dof_handler(du).get_fe().degree,
+                                          get_element_type(mf.get_dof_handler(du).get_triangulation()),
+                                          kdata.IP_factor);
+    dealii::AlignedVector<scalar> tau_v, dtau_v, tau_c, dtau_c;
+    dealii::AlignedVector<scalar> bar_v = zero_cell_data(), bar_c = zero_cell_data();
+    {
+      VectorType zero;
+      op.initialize_vector_velocity(zero);
+      if(flux)
+        penalty_parameter_derivative(tau_v, dtau_v, zero);
+      if(conti)
+        penalty_terms_parameter_derivative(tau_c, dtau_c, u_pen, zero, true);
+    }
+    auto const g_data = bc->velocity->get_dirichlet_cached_data();
+    VectorType s(s_in);
+    tensor const     O;
+    GhostGuard const g1(u), g2(p);
+    FaceIntegratorU  vel(mf, true, du, qn), x(mf, true, du, qn), sv(mf, true, du, qn);
+    FaceIntegratorP  pr(mf, true, dp, qn);
+
+    unsigned int const n_inner = mf.n_inner_face_batches();
+    for(unsigned int f = n_inner + mf.n_boundary_face_batches(); f-- > n_inner;)
+    {
+      auto const id   = mf.get_boundary_id(f);
+      auto const type = bc->velocity->get_boundary_type(id);
+      if(type != IncNS::BoundaryTypeU::DirichletCached and not bc->velocity->is_neumann_cached(id))
+        continue;
+      bool const face_flux = flux and type == IncNS::BoundaryTypeU::DirichletCached;
+
+      vel.reinit(f), x.reinit(f), pr.reinit(f), sv.reinit(f);
+      vel.gather_evaluate(u, dealii::EvaluationFlags::values | dealii::EvaluationFlags::gradients);
+      pr.gather_evaluate(p, dealii::EvaluationFlags::values);
+      sv.read_dof_values(s);
+      scalar tv = scalar(0.), tc = scalar(0.), cv = scalar(0.), cc = scalar(0.);
+      if(face_flux)
+        tv = factor * vel.read_cell_data(tau_v);
+      if(face_flux and conti)
+        tc = vel.read_cell_data(tau_c);
+
+      unsigned int const local_face = mf.get_face_info(f).interior_face_no;
+      auto const & nodal = mf.get_shape_info(du, qn).face_to_cell_index_nodal[local_face];
+      for(unsigned int q = 0; q < vel.n_q_points; ++q)
+      {
+        vector const n    = vel.normal_vector(q);
+        tensor const gu   = vel.get_gradient(q);
+        scalar const pq   = pr.get_value(q);
+        vector const sbar = sv.get_dof_value(nodal[q]);
+        vector       J;
+        if(face_flux)
+          J = 2.0 * (vel.get_value(q) - FunctionEvaluator<1, dim, Number>::value(*g_data, f, q, qn));
+
+        auto const E = [&](tensor const & G, scalar const & dtv, scalar const & dtc) {
+          vector const dn = -(transpose(G) * n) + (n * (G * n)) * n;
+          tensor const dg = -(gu * G);
+          vector dT = nu * (dg + transpose(dg)) * n + nu * (gu + transpose(gu)) * dn - pq * dn;
+          if(face_flux)
+          {
+            vector const P  = symmetrized ? vector(J + (J * n) * n) : J;
+            vector const dP = symmetrized ? vector((J * dn) * n + (J * n) * dn) : vector();
+            dT -= nu * (dtv * P + tv * dP);
+            if(conti)
+              dT -= dtc * (J * n) * n + tc * ((J * dn) * n + (J * n) * dn);
+          }
+          return rho * (dT * sbar);
+        };
+        x.submit_gradient(coefficient_tensor([&](tensor const & G) {
+                            return E(G, scalar(0.), scalar(0.));
+                          }) /
+                            x.JxW(q),
+                          q);
+        cv += E(O, scalar(1.), scalar(0.));
+        cc += E(O, scalar(0.), scalar(1.));
+      }
+      x.integrate(dealii::EvaluationFlags::gradients);
+      x.distribute_local_to_global(X_bar);
+      if(face_flux)
+        add_cell_data(bar_v, vel, factor * cv);
+      if(face_flux and conti)
+        add_cell_data(bar_c, vel, cc);
+      // the forward overwrites all dofs of the cell: these duals are consumed
+      for(unsigned int i = 0; i < sv.dofs_per_cell; ++i)
+        sv.begin_dof_values()[i] = scalar(0.);
+      sv.set_dof_values(s);
+    }
+    X_bar.compress(dealii::VectorOperation::add);
+    if(flux)
+      penalty_parameter_derivative_transpose(X_bar, bar_v);
+    if(conti)
+      penalty_terms_parameter_derivative_transpose(X_bar, bar_c, u_pen, true);
+  }
+
+  /*
+   * Dot-product tests of the transposes at the actual state with random dX, dW, z, s:
+   *   <z, dR[dX, dW]> = <X_bar, dX> + <W_bar, dW>  and  <s, dT[dX]> = <X_bar_T, dX>,
+   * term by term and for the complete step.
+   */
+  void
+  check_transpose(StepState const & state) const
+  {
+    auto const & param = fluid->pde_operator->get_parameters();
+    auto const & ti    = *fluid->time_integrator;
+    double const time  = ti.get_next_time();
+    auto const   rnd   = [&](VectorType & v, bool pressure, unsigned int seed) {
+      if(pressure)
+        fluid->pde_operator->initialize_vector_pressure(v);
+      else
+        fluid->pde_operator->initialize_vector_velocity(v);
+      std::mt19937                           gen(seed + 17 * dealii::Utilities::MPI::this_mpi_process(mpi_comm));
+      std::uniform_real_distribution<double> dist(-1., 1.);
+      for(unsigned int i = 0; i < v.locally_owned_size(); ++i)
+        v.local_element(i) = dist(gen);
+    };
+    VectorType dX, dW, z_u, z_p, s;
+    rnd(dX, false, 1), rnd(dW, false, 2), rnd(z_u, false, 3), rnd(z_p, true, 4), rnd(s, false, 5);
+    VectorType const & u = *state.velocity;
+    VectorType const & p = *state.pressure;
+    VectorType const & up = *state.velocity_penalty;
+
+    auto const test = [&](std::string const &                                       name,
+                          std::function<void(VectorType &)> const &                 forward,
+                          VectorType const &                                        dual,
+                          std::function<void(VectorType &, VectorType &)> const & transpose) {
+      VectorType r, X_bar, W_bar;
+      forward(r);
+      double const lhs = dual * r;
+      fluid->pde_operator->initialize_vector_velocity(X_bar);
+      fluid->pde_operator->initialize_vector_velocity(W_bar);
+      transpose(X_bar, W_bar);
+      double const rhs = X_bar * dX + W_bar * dW;
+      pcout << "  transpose " << std::setw(14) << std::left << name << std::right
+            << " <z,dR> = " << std::scientific << std::setprecision(10) << std::setw(18) << lhs
+            << "  <dR^T z,dX> = " << std::setw(18) << rhs << "  rel " << std::setprecision(2)
+            << std::abs(lhs - rhs) / std::max(1e-300, std::abs(lhs)) << std::endl;
+    };
+
+    pcout << std::endl << "Dot-product tests of the shape derivative transposes:" << std::endl;
+    test("mass", [&](VectorType & r) { mass_derivative(r, u, dX); }, z_u,
+         [&](VectorType & X, VectorType &) { mass_derivative_transpose(X, u, z_u); });
+    test("gradient", [&](VectorType & r) { gradient_derivative(r, p, dX, time); }, z_u,
+         [&](VectorType & X, VectorType &) { gradient_derivative_transpose(X, p, z_u, time); });
+    test("divergence", [&](VectorType & r) { divergence_derivative(r, u, dX, time); }, z_p,
+         [&](VectorType & X, VectorType &) { divergence_derivative_transpose(X, u, z_p, time); });
+    if(param.viscous_problem())
+      test("viscous", [&](VectorType & r) { viscous_derivative(r, u, dX, time); }, z_u,
+           [&](VectorType & X, VectorType &) { viscous_derivative_transpose(X, u, z_u, time); });
+    if(param.convective_problem())
+      test("convective",
+           [&](VectorType & r) { convective_derivative(r, *state.history[0], dX, dW, time); }, z_u,
+           [&](VectorType & X, VectorType & W) {
+             convective_derivative_transpose(X, W, *state.history[0], z_u, time);
+           });
+    if(param.use_divergence_penalty)
+      test("div. penalty", [&](VectorType & r) { divergence_penalty_derivative(r, u, up, dX); }, z_u,
+           [&](VectorType & X, VectorType &) {
+             divergence_penalty_derivative_transpose(X, u, up, z_u);
+           });
+    if(param.use_continuity_penalty)
+      test("conti penalty",
+           [&](VectorType & r) { continuity_penalty_derivative(r, u, up, dX, time); }, z_u,
+           [&](VectorType & X, VectorType &) {
+             continuity_penalty_derivative_transpose(X, u, up, z_u, time);
+           });
+    test("traction", [&](VectorType & r) { traction_derivative(r, u, p, up, dX); }, s,
+         [&](VectorType & X, VectorType &) { traction_derivative_transpose(X, s, u, p, up); });
+
+    // complete step residual
+    {
+      VectorType r_u, r_p, X_bar, W_bar;
+      residual_derivative(r_u, r_p, state, dX, dW);
+      double const lhs = z_u * r_u + z_p * r_p;
+      residual_derivative_transpose(X_bar, W_bar, state, z_u, z_p);
+      double const rhs = X_bar * dX + W_bar * dW;
+      pcout << "  transpose step           <z,dR> = " << std::scientific << std::setprecision(10)
+            << std::setw(18) << lhs << "  <dR^T z,dX> = " << std::setw(18) << rhs << "  rel "
+            << std::setprecision(2) << std::abs(lhs - rhs) / std::max(1e-300, std::abs(lhs))
+            << std::endl;
+    }
   }
 
   /*

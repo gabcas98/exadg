@@ -168,6 +168,19 @@ public:
     AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
   }
 
+  /**
+   * Transpose of the linear map from the DirichletCached boundary data to the solution of the
+   * linear grid-deformation problem: the container of the boundary data is overwritten by the dual
+   * of the data for the dual solution x_bar.
+   */
+  virtual void
+  solve_linear_system_transpose(VectorType const & x_bar, double const time) const
+  {
+    (void)x_bar;
+    (void)time;
+    AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
+  }
+
 protected:
   /**
    * mapping describing undeformed reference state

@@ -754,6 +754,15 @@ Driver<dim, Number>::setup_optimal_control()
       fluid->ale_mapping->solve_linear_system(dx, rhs, time);
       coupling_structure_to_ale(d0);
     });
+  // transpose: the ALE container receives the dual of the data, scattered to the structure dofs
+  oc_problem->set_ale_perturbation_transpose(
+    [this](VectorType & dd_bar, VectorType const & x_bar, VectorType const & d0) {
+      double const time = fluid->time_integrator->get_next_time();
+      fluid->ale_mapping->solve_linear_system_transpose(x_bar, time);
+      structure->pde_operator->initialize_dof_vector(dd_bar);
+      structure_to_ale->add_transpose(dd_bar);
+      coupling_structure_to_ale(d0);
+    });
   if(oc_parameters.shape_derivative_tangent)
     oc_problem->set_shape_derivative(std::make_shared<OptimalControl::FluidShapeDerivative<dim, Number>>(
       fluid, application->fluid->get_boundary_descriptor(), mpi_comm));

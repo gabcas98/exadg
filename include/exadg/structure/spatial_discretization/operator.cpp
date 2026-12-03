@@ -1146,6 +1146,88 @@ Operator<dim, Number>::solve_linear(VectorType &       sol,
 
 template<int dim, typename Number>
 void
+Operator<dim, Number>::solve_linear_transpose_dirichlet_cached(VectorType const & x_bar,
+                                                              double const       time) const
+{
+  AssertThrow(not param.large_deformation,
+              dealii::ExcMessage("Transpose of the Dirichlet data map: linear problems only."));
+
+  // q = [A_FF^{-1} x_bar_F; 0]
+  // x_bar in the layout of this operator (the caller's vector may have other ghost entries)
+  VectorType xb, q, t;
+  initialize_dof_vector(xb);
+  xb.copy_locally_owned_data_from(x_bar);
+  VectorType r(xb);
+  initialize_dof_vector(q);
+  initialize_dof_vector(t);
+  elasticity_operator_linear.set_constrained_dofs_to_zero(r);
+  update_elasticity_operator(compute_scaling_factor_mass(0.0, 0.0), time);
+  linear_solver->update_preconditioner(false);
+  linear_solver->solve(q, r);
+  elasticity_operator_linear.set_constrained_dofs_to_zero(q);
+
+  // b_bar = x_bar - A q (all rows, the constrained ones are needed)
+  elasticity_operator_linear.evaluate_add_unconstrained(t, q);
+  VectorType b_bar(xb);
+  b_bar.add(-1.0, t);
+  b_bar.zero_out_ghost_values();
+
+  dirichlet_cached_data_transpose(b_bar);
+}
+
+template<int dim, typename Number>
+void
+Operator<dim, Number>::dirichlet_cached_data_transpose(VectorType & y) const
+{
+  // the faces in reverse order of set_inhomogeneous_constrained_values(): each face reads the dual
+  // values of its nodes, which it overwrites in the forward (consumed). Ghost entries are written by
+  // the forward without effect: they are zero here.
+  auto & container = const_cast<ContainerInterfaceData<1, dim, double> &>(
+    *boundary_descriptor->get_dirichlet_cached_data());
+  container.set_zero();
+  y.zero_out_ghost_values();
+  unsigned int const dof_index  = get_dof_index();
+  unsigned int const quad_index = get_quad_index_gauss_lobatto();
+  dealii::FEFaceEvaluation<dim, -1, 0, dim, Number> integrator(*matrix_free,
+                                                               true,
+                                                               dof_index,
+                                                               quad_index);
+  unsigned int const n_inner = matrix_free->n_inner_face_batches();
+  for(unsigned int face = n_inner + matrix_free->n_boundary_face_batches(); face-- > n_inner;)
+  {
+    if(boundary_descriptor->get_boundary_type(matrix_free->get_boundary_id(face)) !=
+       BoundaryType::DirichletCached)
+      continue;
+    integrator.reinit(face);
+    unsigned int const local_face = matrix_free->get_face_info(face).interior_face_no;
+    auto const &       nodal =
+      matrix_free->get_shape_info(dof_index, quad_index).face_to_cell_index_nodal[local_face];
+
+    // the lanes are written one after the other (a node shared by two faces of the batch takes
+    // the value of the last lane): reverse lane order, one lane at a time
+    for(unsigned int v = matrix_free->n_active_entries_per_face_batch(face); v-- > 0;)
+    {
+      integrator.read_dof_values_plain(y);
+      for(unsigned int q = 0; q < integrator.n_q_points; ++q)
+      {
+        auto                           value = integrator.get_dof_value(nodal[q]);
+        dealii::Tensor<1, dim, double> g;
+        for(unsigned int d = 0; d < dim; ++d)
+        {
+          g[d]        = value[d][v];
+          value[d][v] = 0.0;
+        }
+        container.set_data(quad_index, face, q, v, g);
+        integrator.submit_dof_value(value, nodal[q]);
+      }
+      integrator.set_dof_values_plain(y);
+      y.zero_out_ghost_values();
+    }
+  }
+}
+
+template<int dim, typename Number>
+void
 Operator<dim, Number>::apply_linearized(VectorType &       dst,
                                         VectorType const & src,
                                         VectorType const & linearization,

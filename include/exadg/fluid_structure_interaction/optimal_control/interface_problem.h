@@ -1131,6 +1131,14 @@ public:
     ale_perturbation = function;
   }
 
+  // transpose: dd_bar = E_ale^T x_bar (data of d0 restored)
+  void
+  set_ale_perturbation_transpose(
+    std::function<void(VectorType &, VectorType const &, VectorType const &)> const & function)
+  {
+    ale_perturbation_transpose = function;
+  }
+
   // analytic shape derivative of the fluid step (ShapeDerivativeTangent)
   void
   set_shape_derivative(std::shared_ptr<FluidShapeDerivative<dim, Number>> shape)
@@ -2946,6 +2954,8 @@ private:
     if(shape_check_pending)
     {
       shape_derivative->check_step_derivative(*operator_coupled, state, dx);
+      shape_derivative->check_transpose(state);
+      check_grid_perturbation_transpose(dd, dx);
       shape_check_pending = false;
     }
     BlockVectorType r;
@@ -2960,6 +2970,80 @@ private:
     initialize_vector(rhs);
     traction_load(rhs, stress);
     solve_mass(structure_space, traction_shape, rhs);
+  }
+
+  /*
+   * Dot-product tests of the transposes of the grid perturbation: P (ALE displacement -> grid
+   * coordinates in the velocity space) and E_ale (structure displacement -> ALE displacement).
+   */
+  void
+  check_grid_perturbation_transpose(VectorType const & dd, VectorType const & dx) const
+  {
+    dealii::ConditionalOStream pc(std::cout, dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0);
+    std::mt19937 gen(7 + 13 * dealii::Utilities::MPI::this_mpi_process(mpi_comm));
+    std::uniform_real_distribution<double> dist(-1., 1.);
+    auto const rnd = [&](VectorType & v) {
+      for(unsigned int i = 0; i < v.locally_owned_size(); ++i)
+        v.local_element(i) = dist(gen);
+    };
+    // P
+    {
+      VectorType X_bar, dX, dW, dx_bar, dx_r(dx);
+      rnd(dx_r);
+      fluid->pde_operator->initialize_vector_velocity(X_bar);
+      rnd(X_bar);
+      shape_derivative->grid_perturbation_from_displacement(dX, dW, dx_r);
+      shape_derivative->grid_perturbation_from_displacement_transpose(dx_bar, X_bar);
+      VectorType tmp;
+      tmp.reinit(dx_bar, true);
+      tmp.copy_locally_owned_data_from(dx_r);
+      double const a = X_bar * dX, b = dx_bar * tmp;
+      pc << "  transpose test P (grid):      " << a << ", " << b
+         << ", rel. diff = " << std::abs(a - b) / std::abs(a) << std::endl;
+    }
+    // E_ale
+    {
+      VectorType dd_r(dd), x_bar(dx), dx_r, dd_bar;
+      rnd(dd_r);
+      rnd(x_bar);
+      ale_perturbation(dx_r, dd_r, linearization_displacement);
+      ale_perturbation_transpose(dd_bar, x_bar, linearization_displacement);
+      double const a = x_bar * dx_r, b = dd_bar * dd_r;
+      pc << "  transpose test E_ale:         " << a << ", " << b
+         << ", rel. diff = " << std::abs(a - b) / std::abs(a) << std::endl;
+    }
+  }
+
+  /*
+   * Adjoint of the shape terms of the tangent (see shape_tangent_terms): the dual of the displacement
+   * perturbation dd = y / c_v,
+   *   dd_bar = E_ale^T P^T [ T'^T stress_dual - (R'_X + gamma_0/dt R'_W)^T z ],
+   * with the dual traction stress_dual = -I_T^T w and the fluid adjoint z = A^{-1} I_sigma^T
+   * stress_dual of the step. dst (dual of y) += dd_bar / c_v.
+   */
+  void
+  shape_adjoint_terms(VectorType &            dst,
+                      VectorType const &      stress_dual,
+                      BlockVectorType const & z) const
+  {
+    auto const state = shape_derivative->current_step_state(shape_fluid_velocity,
+                                                            shape_fluid_pressure,
+                                                            native_extrapolated_velocity);
+    VectorType X_bar, W_bar, X_T;
+    shape_derivative->residual_derivative_transpose(X_bar, W_bar, state, z.block(0), z.block(1));
+    X_bar.add(fluid->time_integrator->get_scaling_factor_time_derivative_term(), W_bar);
+    X_bar *= -1.0;
+    fluid->pde_operator->initialize_vector_velocity(X_T);
+    shape_derivative->traction_derivative_transpose(X_T,
+                                                    stress_dual,
+                                                    shape_fluid_velocity,
+                                                    shape_fluid_pressure,
+                                                    native_extrapolated_velocity);
+    X_bar += X_T;
+    VectorType dx_bar, dd_bar;
+    shape_derivative->grid_perturbation_from_displacement_transpose(dx_bar, X_bar);
+    ale_perturbation_transpose(dd_bar, dx_bar, linearization_displacement);
+    dst.add(1.0 / velocity_factor(), dd_bar);
   }
 
   /*
@@ -3243,6 +3327,8 @@ private:
     initialize_vector(tmp);
     fluid_dirichlet_data_transpose(load);
     *fluid_neumann = native_base_data;
+    if(shape_tangent())
+      shape_adjoint_terms(load, stress_dual, z);
 
     solve_structure(y, load);
     apply_L_s_transpose(tmp, y);
@@ -4818,6 +4904,8 @@ private:
   double                                  tangent_difference_tolerance_factor = 1.0;
   std::function<void(VectorType const &)> mesh_update;
   std::function<void(VectorType &, VectorType const &, VectorType const &)> ale_perturbation;
+  std::function<void(VectorType &, VectorType const &, VectorType const &)>
+    ale_perturbation_transpose;
 
   MPI_Comm const mpi_comm;
 
