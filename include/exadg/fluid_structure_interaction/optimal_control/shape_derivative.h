@@ -1076,6 +1076,116 @@ public:
   }
 
   /*
+   * Nodal interface traction of ExaDG (interpolate_stress_bc) on DirichletCached / NeumannCached
+   * faces, at the face nodes:
+   *   T = rho (nu (grad u + grad u^T) n - p n) + rho f_pen(u, g, n)  (flux traction),
+   *   f_pen = -nu tau_v P_v(J, n) - tau_c (J . n) n,  J = u - u_p = 2 (u - g),
+   * with the viscous and continuity penalty parameters tau_v, tau_c of the current grid. Derivative
+   * for fixed (u, p, g): grad u -> -grad u grad(dx), n -> dn, tau -> dtau (no measure: nodal values).
+   * The face nodes are written in the order of ExaDG (shared nodes: last face wins).
+   */
+  void
+  traction_derivative(VectorType &       dst,
+                      VectorType const & u,
+                      VectorType const & p,
+                      VectorType const & u_pen,
+                      VectorType const & dX) const
+  {
+    auto const &       op     = *fluid->pde_operator;
+    auto const &       param  = op.get_parameters();
+    auto const         kernel = op.get_viscous_kernel();
+    auto const &       kdata  = kernel->get_data();
+    unsigned int const du     = dof_u();
+    unsigned int const dp     = dof_p();
+    unsigned int const qn     = op.get_quad_index_velocity_nodal_points();
+    bool const         flux   = op.get_interface_traction_flux();
+    bool const         conti  = flux and op.use_continuity_penalty_in_traction();
+    bool const         symmetrized =
+      kdata.formulation_viscous_term == IncNS::FormulationViscousTerm::DivergenceFormulation and
+      kdata.penalty_term_div_formulation == IncNS::PenaltyTermDivergenceFormulation::Symmetrized;
+    AssertThrow(not kdata.viscosity_is_variable,
+                dealii::ExcMessage("Shape derivative: constant viscosity only."));
+    scalar const nu  = dealii::make_vectorized_array<Number>(kdata.viscosity);
+    Number const rho = param.density;
+
+    auto const & mf = op.get_matrix_free();
+    Number const factor =
+      IP::get_penalty_factor<dim, Number>(mf.get_dof_handler(du).get_fe().degree,
+                                          get_element_type(mf.get_dof_handler(du).get_triangulation()),
+                                          kdata.IP_factor);
+    dealii::AlignedVector<scalar> tau_v, dtau_v, tau_c, dtau_c;
+    if(flux)
+      penalty_parameter_derivative(tau_v, dtau_v, dX);
+    if(conti)
+      penalty_terms_parameter_derivative(tau_c, dtau_c, u_pen, dX, true);
+    auto const g_data = bc->velocity->get_dirichlet_cached_data();
+
+    LoopFunction none = [](MatrixFree const &, VectorType &, VectorType const &, Range const &) {};
+    LoopFunction boundary = [&](MatrixFree const & mf, VectorType & dst, VectorType const &,
+                                Range const & range) {
+      FaceIntegratorU vel(mf, true, du, qn), x(mf, true, du, qn);
+      FaceIntegratorP pr(mf, true, dp, qn);
+      for(unsigned int f = range.first; f < range.second; ++f)
+      {
+        auto const id   = mf.get_boundary_id(f);
+        auto const type = bc->velocity->get_boundary_type(id);
+        if(type != IncNS::BoundaryTypeU::DirichletCached and
+           not bc->velocity->is_neumann_cached(id))
+          continue;
+        bool const face_flux = flux and type == IncNS::BoundaryTypeU::DirichletCached;
+
+        vel.reinit(f), x.reinit(f), pr.reinit(f);
+        vel.gather_evaluate(u, dealii::EvaluationFlags::values | dealii::EvaluationFlags::gradients);
+        pr.gather_evaluate(p, dealii::EvaluationFlags::values);
+        x.gather_evaluate(dX, dealii::EvaluationFlags::gradients);
+        scalar tv, dtv, tc, dtc;
+        if(face_flux)
+          tv = factor * vel.read_cell_data(tau_v), dtv = factor * vel.read_cell_data(dtau_v);
+        if(face_flux and conti)
+          tc = vel.read_cell_data(tau_c), dtc = vel.read_cell_data(dtau_c);
+
+        unsigned int const local_face = mf.get_face_info(f).interior_face_no;
+        auto const & nodal = mf.get_shape_info(du, qn).face_to_cell_index_nodal[local_face];
+        std::vector<vector> values(vel.n_q_points);
+        for(unsigned int q = 0; q < vel.n_q_points; ++q)
+        {
+          vector const n  = vel.normal_vector(q);
+          tensor const G  = x.get_gradient(q);
+          vector const dn = -(transpose(G) * n) + (n * (G * n)) * n;
+          tensor const gu = vel.get_gradient(q);
+          tensor const dg = -(gu * G);
+          vector       dT = nu * (dg + transpose(dg)) * n + nu * (gu + transpose(gu)) * dn -
+                      pr.get_value(q) * dn;
+          if(face_flux)
+          {
+            vector const g = FunctionEvaluator<1, dim, Number>::value(*g_data, f, q, qn);
+            vector const J = 2.0 * (vel.get_value(q) - g);
+            vector const P = symmetrized ? vector(J + (J * n) * n) : J;
+            vector const dP =
+              symmetrized ? vector((J * dn) * n + (J * n) * dn) : vector();
+            dT -= nu * (dtv * P + tv * dP);
+            if(conti)
+              dT -= dtc * (J * n) * n + tc * ((J * dn) * n + (J * n) * dn);
+          }
+          values[q] = rho * dT;
+        }
+        for(unsigned int i = 0; i < vel.dofs_per_cell; ++i)
+          vel.begin_dof_values()[i] = scalar(0.);
+        for(unsigned int q = 0; q < vel.n_q_points; ++q)
+          vel.submit_dof_value(values[q], nodal[q]);
+        vel.set_dof_values(dst);
+      }
+    };
+
+    fluid->pde_operator->initialize_vector_velocity(dst);
+    u.update_ghost_values();
+    p.update_ghost_values();
+    run_loop(none, none, boundary, dst, u, dX);
+    u.zero_out_ghost_values();
+    p.zero_out_ghost_values();
+  }
+
+  /*
    * Verification of the analytic derivatives against central differences of the operators of
    * ExaDG (diagnostics in the first time step). Prints the relative difference for several eps:
    * it decreases like eps^2 down to round-off.
@@ -1263,6 +1373,24 @@ public:
                fluid->pde_operator->initialize_vector_velocity(dst);
                conti_penalty.update(u_pen);
                conti_penalty.evaluate(dst, u, time);
+             },
+             dx);
+
+      // interface traction (ExaDG's interpolate_stress_bc; the continuity penalty parameter of the
+      // solver is recomputed from u_pen on the moved grid as in the coupled step)
+      VectorType p;
+      fluid->pde_operator->initialize_vector_pressure(p);
+      for(unsigned int i = 0; i < p.locally_owned_size(); ++i)
+        p.local_element(i) = std::cos(0.3 + 0.53 * i);
+      traction_derivative(analytic, u, p, u_pen, dX);
+      auto const solver_conti_kernel = fluid->pde_operator->get_continuity_penalty_kernel();
+      report("interface traction",
+             analytic,
+             [&](VectorType & dst) {
+               fluid->pde_operator->initialize_vector_velocity(dst);
+               if(solver_conti_kernel)
+                 solver_conti_kernel->calculate_penalty_parameter(u_pen);
+               fluid->pde_operator->interpolate_stress_bc(dst, u, p);
              },
              dx);
     }
