@@ -337,6 +337,14 @@ PartitionedSolver<dim, Number>::solve(
       r.add(-1.0, d);
       converged = check_convergence(r);
 
+      if(fluid->time_integrator->print_solver_info())
+        pcout << std::scientific << std::setprecision(3) << "IQN-ILS: k = " << k
+              << ", |r| = " << r.l2_norm() << ", |d| = " << d.l2_norm()
+              << ", |d_tilde| = " << d_tilde.l2_norm() << ", |v dt| = "
+              << structure->time_integrator->get_velocity_np().l2_norm() *
+                   structure->time_integrator->get_time_step_size()
+              << std::defaultfloat << std::endl;
+
       // restart: if the residual grows strongly, the secant information of previous time steps
       // is considered outdated and discarded (the pairs of the current time step are kept)
       if(not(converged) and k >= 1 and parameters.iqn_restart_factor > 0.0 and
@@ -410,6 +418,19 @@ PartitionedSolver<dim, Number>::solve(
             d = d_tilde;
             for(unsigned int i = 0; i < k_all; ++i)
               d.add(alpha[i], D_all[i]);
+
+            if(fluid->time_integrator->print_solver_info())
+            {
+              double alpha_max = 0.0;
+              for(auto const a : alpha)
+                alpha_max = std::max(alpha_max, std::abs(double(a)));
+              VectorType step(d);
+              step.add(-1.0, d_tilde);
+              pcout << std::scientific << std::setprecision(3) << "IQN-ILS: update with "
+                    << k_all << " columns (" << R->size() << " of this step), max |alpha| = "
+                    << alpha_max << ", |d_new - d_tilde| = " << step.l2_norm()
+                    << ", |d_new| = " << d.l2_norm() << std::defaultfloat << std::endl;
+            }
           }
           else // despite reuse, the vectors might be empty
           {

@@ -90,7 +90,10 @@ Neumann--Neumann and FETI preconditioners with constant weights do not bound thi
 matrix-free coarse space of the outlier modes (the adaptive coarse space of GenEO/BDDC type for two
 subdomains) reduces the condition number to below $2$, halves the tangent solves of Gauss--Newton
 for $\rho_s/\rho_f=0.1$ and, with a preconditioned Steihaug CG, makes the trust-region method $6$
-times faster.
+times faster. On the three-dimensional pressure wave in an elastic tube, whose interface Jacobian
+has a broad cluster of $67$ outliers, the secant method is $1.9$ times faster than IQN-ILS on the
+dual-splitting fluid solver; on the coupled solver interface Newton is the fastest method and the
+normal equations need the coarse space, while IQN-ILS fails inside the structure solves.
 \end{abstract}
 
 \noindent\textbf{Keywords:} fluid--structure interaction; partitioned coupling; optimisation-based
@@ -3496,6 +3499,206 @@ nothing on FSI2 or for L-BFGS, also when secant pairs of large steps are exclude
 (\code{GradientSubspaceLocality}), and is off by default. Fewer outer iterations would require inner
 iterations on the model, i.e.\ GN or TR.
 
+\subsection{A three-dimensional test case: the pressure wave}\label{sec:pressure_wave}
+
+FSI2 is a mild test for the coupling: with the explicit geometry the per-step problem is nearly
+linear, three eigenvalues of $S$ lie far from one (\cref{tab:spectrum}), and all methods need two
+states per step. As a harder case we use the pressure wave in an elastic tube, the standard test
+for the added-mass effect in haemodynamics \cite{Formaggia2001}, in the version of the ExaDG
+application \code{pressure_wave}.
+
+\paragraph{Setup.} A straight tube of radius $R=5$~mm, wall thickness $1$~mm and length $L=5$~cm
+is filled with fluid ($\rho_f=10^3$~kg/m$^3$, $\nu=3\cdot10^{-6}$~m$^2$/s). The wall is a
+St.~Venant--Kirchhoff material with $E=3\cdot10^5$~Pa, $\nu_s=0.3$ and $\rho_s=1.2\cdot10^3$~kg/m$^3$
+($\rho_s/\rho_f=1.2$), clamped at both ends and free on the outer surface. At the inlet a pressure
+of $1333.2$~Pa acts for $t\le3$~ms; in the ExaDG version the outlet is closed ($u=0$), so that the
+wave is reflected. The fluid uses the DG discretisation of \cref{sec:model} with $Q_2/Q_1$
+elements on $1280$ hexahedra ($16\times16$ faces on the interface), the mesh motion a Poisson
+problem; the wall is meshed with $16\times16\times1$ hexahedra (matching interface vertices) and
+integrated with Bossak, $\rho_\infty=0.8$; $\Delta t=10^{-4}$~s, $T=20$~ms ($200$ steps). We
+compare configuration A, the one of the ExaDG input file (structure $Q_1$, $120\,091$ unknowns),
+and configuration B (structure $Q_2$, $127\,963$ unknowns). The monitor point lies at mid length
+in the middle of the wall; $d_r$ denotes its radial displacement. The application received
+optional parameters for these studies (end time, time step, coupled fluid solver and its
+tolerances, structure density, pulled-back or dead load, structure preconditioner and its
+update); its defaults are unchanged. All runs use $4$ processes, four runs share the machine.
+
+\paragraph{The adjoint for $Q_1$ structures.} The first adjoint test in three dimensions failed by
+$23\%$, while the tangent agreed with finite differences to $10^{-5}$. The defect is independent of
+the dimension (the same test with a $Q_1$ structure in FSI2 failed by $39\%$) and was traced to the
+transpose of the evaluation of the structure velocity at the fluid quadrature points
+(\code{InterfaceCoupling::add_transpose}): for linear elements \code{FEPointEvaluation} of
+deal.II~9.7 takes a fast path whose \code{test_and_sum} writes the result in component-blocked
+order and ignores the numbering of \code{FESystem}, whereas the evaluation reads with the correct
+numbering. For vector-valued $Q_1$ elements the transpose is now computed from the shape functions
+of the element. All earlier results used structures of degree $2$ or $4$ and are unaffected. With
+the correction the adjoint test agrees to $5\cdot10^{-9}$ (configuration B), the Taylor test has
+the ratio $4$, and the native diagnostics contain a transpose test of this evaluation.
+
+\paragraph{Spectrum.} At $t=0.5$~ms (configuration A, $720$ interface unknowns) the eigenvalues of
+$S$ are again real and $\ge1$, but the outliers form a broad cluster instead of a few isolated
+values: $\lambda_{\max}=327$, followed by $37.8$, $14.7$ and $8.3$; $67$ eigenvalues have
+$\lambda-1>1$ and $240$ have $\lambda-1>0.1$ (FSI2: $3$ and $17$; FSI2 with $\rho_s/\rho_f=0.1$:
+$12$ and $26$). The contraction of Dirichlet--Neumann with the optimal constant relaxation is
+$0.994$. Every outlier mode needs its own direction, so that the per-step problem is much harder
+than in FSI2, and a coarse space of $16$ vectors covers only part of the cluster.
+
+\paragraph{Resolution.} \Cref{tab:pw_resolution} follows the radial displacement under
+refinement (secant method on the dual-splitting solver, $\mathrm{RelTol}=10^{-5}$). Halving the
+time step changes the signal by about $5\%$ of the peak. The $Q_1$ wall with one element across
+the thickness is too stiff: configuration A deviates by about $30\%$ from all refined variants
+(e.g.\ $0.05$, $6.8$, $2.7$ against $1.2$--$2.2$, $8.7$--$9.1$, $6.5$--$6.9$ at $t=4$, $8$, $18$~ms),
+while a $Q_2$ wall (B), a $Q_3$ fluid with $Q_2$ wall (C) and one refinement of both meshes (D)
+agree with each other within $10$--$15\%$, mostly in the phase of the reflected wave. The
+discretisation error of the affordable resolutions is therefore of order $10\%$. The number of
+states per step of the secant method is $7.3$--$8.3$ at all resolutions: the conditioning of the
+coupling depends on $\Delta t$ and $\rho_f/\rho_s$, not on $h$, as in two dimensions.
+
+\begin{table}[ht]\centering
+\caption{Pressure wave, resolution study: radial displacement $d_r$ of the monitor point
+[$10^{-5}$~m] (secant method, dual splitting, $\mathrm{RelTol}=10^{-5}$).}\label{tab:pw_resolution}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrrrrr}
+\toprule
+$t$ [ms] & 2 & 4 & 6 & 8 & 10 & 12 & 14 & 16 & 18 & 20\\
+\midrule
+A: fluid $Q_2$, wall $Q_1$ & $-0.28$ & $0.05$ & $10.27$ & $6.76$ & $-2.01$ & $0.66$ & $3.12$ & $10.85$ & $2.67$ & $-3.34$\\
+E: A with $\Delta t/2$ & $-0.28$ & $0.03$ & $10.31$ & $6.20$ & $-2.13$ & $0.63$ & $2.95$ & $10.73$ & $2.18$ & $-3.36$\\
+B: wall $Q_2$ & $-0.14$ & $1.63$ & $8.89$ & $8.67$ & $-2.82$ & $1.06$ & $3.14$ & $9.33$ & $6.49$ & $-3.35$\\
+C: fluid $Q_3$, wall $Q_2$ & $0.06$ & $1.21$ & $7.94$ & $9.03$ & $-3.31$ & $0.72$ & $2.55$ & $8.61$ & $6.51$ & $-3.27$\\
+D: A refined once & $-0.02$ & $2.19$ & $10.29$ & $9.10$ & $-3.44$ & $0.44$ & $2.73$ & $9.09$ & $6.93$ & $-4.48$\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{Coupling tolerance.} \Cref{tab:pw_tolerance} varies the tolerance of the shared
+displacement criterion (configuration A, dual splitting, $200$ steps). Peak value and time are
+identical from $10^{-3}$ to $10^{-7}$; the deviation from the run with $10^{-7}$ stays at
+$0.2$--$0.4\%$ for all tolerances, a floor set by the inexact fluid solves rather than by the
+coupling, and $25$ to $75$ times below the discretisation error. The tolerance matters for the
+cost: from $10^{-5}$ to $10^{-3}$ the secant method halves its evaluations and IQN-ILS saves a
+quarter, so that the advantage of the secant method grows from $21\%$ to $46\%$ fewer evaluations
+at loose tolerances, where the predictor and the reused pairs do most of the work. The comparison
+below uses $\mathrm{RelTol}=10^{-4}$.
+
+\begin{table}[ht]\centering
+\caption{Pressure wave, coupling tolerance (configuration A, dual splitting, $t\in[0,20]$~ms):
+states (secant) or iterations (IQN-ILS) per step, and maximal deviation of $d_r$ from the run of
+the same method with $\mathrm{RelTol}=10^{-7}$, relative to the peak.}\label{tab:pw_tolerance}
+\begin{tabular}{lcccc}
+\toprule
+$\mathrm{RelTol}$ & $10^{-3}$ & $10^{-4}$ & $10^{-5}$ & $10^{-7}$\\
+\midrule
+secant: states & 4.12 & 5.73 & 7.56 & 10.76\\
+\quad deviation & $4.1\cdot10^{-3}$ & $3.4\cdot10^{-3}$ & $3.1\cdot10^{-3}$ & --\\
+IQN-ILS: iterations & 7.63 & 8.89 & 10.37 & 13.61\\
+\quad deviation & $2.7\cdot10^{-3}$ & $1.7\cdot10^{-3}$ & $1.9\cdot10^{-3}$ & --\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Subproblem solvers.} In three dimensions the sparse direct solver of the structure
+(\cref{sec:subsolvers}), refactorised at every solve, made the $Q_2$ wall the dominant cost ($64\%$
+of the time with the dual-splitting fluid); on the refined mesh one structure solve took $38$~s.
+Algebraic multigrid built once for the whole run (\code{StructurePreconditionerUpdate = 0}) with
+the relative tolerance $10^{-10}$ needed by the exact derivatives reduces the structure time
+fivefold and is used below. The coupled fluid solver is the price of the exact derivatives: one
+of its solves costs $0.69$~s against $0.031$~s for a dual-splitting step, $22$ times more, and
+takes $84\%$ of the time of the secant method. With dual splitting the structure ($41\%$) and the
+fluid ($23\%$) share the cost.
+
+\paragraph{Comparison of the methods.} \Cref{tab:pw_methods} compares all methods on
+configuration B over the whole pulse. On the dual-splitting solver, the setting of the ExaDG input
+file, the secant method needs half the evaluations of IQN-ILS ($5.9$ against $11.4$ per step) and
+is $1.9$ times faster, more than in two dimensions ($1.3$--$1.4$); the two agree to $0.4\%$, the
+difference of the schemes (pulled-back load and implicit mesh motion in Dirichlet--Neumann). On the
+coupled solver the ill-conditioning pays off for the exact derivatives, contrary to FSI2:
+interface Newton is the fastest method ($2.2$ states and $4.2$ tangents per step, $15\%$ faster
+than the secant method), L-BFGS is as fast as the secant method and steepest descent $24\%$ slower;
+all optimisation-based methods agree to $5\cdot10^{-4}$. The normal equations are only usable with
+the coarse space of \cref{sec:preconditioning}: on the first $5$~ms, where the pulse makes the
+steps hardest, GN, LM and TR without it need $60$--$75$ tangent and adjoint solves per step and
+cost $8.6$ to $9.9$ times the secant method; the coarse space reduces the tangent solves of GN and TR
+to $12$ per step and makes them $3.3$--$3.7$ times faster, still $2.6$--$2.7$ times the secant method.
+The same secant method costs $161$~s with dual splitting and $922$~s with the coupled solver: for
+this problem the fluid solver matters more than the coupling method. The two fluid discretisations
+differ by $4.5\%$ in $d_r$, within the discretisation error.
+
+\begin{table}[ht]\centering
+\caption{Pressure wave, configuration B (fluid $Q_2$, wall $Q_2$), $\mathrm{RelTol}=10^{-4}$,
+$4$ processes per run, four runs in parallel. Per time step: states (iterations for IQN-ILS),
+tangent and adjoint solves. GN, LM, TR on the normal equations. Deviation: maximal deviation of
+$d_r$ from the secant method on the same fluid solver, relative to its peak.}\label{tab:pw_methods}
+\begin{tabular}{llccccc}
+\toprule
+fluid solver & method & wall & states & $S$ & $S^*$ & deviation\\
+\midrule
+\multicolumn{7}{l}{\emph{whole pulse}, $t\in[0,20]$~ms}\\
+dual splitting & DN, IQN-ILS & 304~s & 11.37 & -- & -- & $4.0\cdot10^{-3}$\\
+ & secant & \textbf{161~s} & 5.92 & -- & -- & --\\
+coupled & DN, IQN-ILS & \multicolumn{5}{l}{fails between $0.6$ and $16$~ms (\cref{tab:pw_iqn})}\\
+ & secant & 922~s & 5.60 & -- & -- & --\\
+ & IN & \textbf{781~s} & 2.24 & 4.23 & -- & $4.4\cdot10^{-4}$\\
+ & L-BFGS & 884~s & 4.72 & 3.60 & 3.60 & $4.6\cdot10^{-4}$\\
+ & SD & 1146~s & 5.21 & 4.09 & 4.09 & $2.9\cdot10^{-4}$\\
+ & GN, coarse space & 2471~s & 3.25 & 9.38 & 11.49 & $3.9\cdot10^{-4}$\\
+ & TR, coarse space & 2403~s & 3.31 & 9.62 & 11.79 & $3.2\cdot10^{-4}$\\
+\midrule
+\multicolumn{7}{l}{\emph{pulse}, $t\in[0,5]$~ms}\\
+coupled & secant & 312~s & 7.38 & -- & -- & \\
+ & GN & 3100~s & 4.62 & 75.30 & 78.70 & \\
+ & GN, coarse space & 848~s & 3.90 & 12.02 & 14.70 & \\
+ & LM & 2943~s & 4.52 & 73.72 & 73.72 & \\
+ & TR & 2694~s & 4.52 & 60.24 & 63.54 & \\
+ & TR, coarse space & 819~s & 4.14 & 12.60 & 15.52 & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Other ingredients.} On the first $20$ steps of configuration A ($\mathrm{RelTol}=
+10^{-5}$, coupled solver) the multi-vector initial Jacobian (IQN-IMVJ, \cref{sec:methods}) and a
+longer reuse ($16$ or $32$ instead of $8$ time steps) save only $4$--$5\%$ of the states of the
+secant method, the coarse space $6\%$; for IN the coarse space does not help. The model steps of IN
+never reach the tolerance on this problem, but the better starting point shortens GMRES
+($7.85$ against $9.20$ tangents per step without them). Interface Newton with difference-quotient
+tangents on the dual-splitting solver fails in the first step, where the pressure jumps to its
+full value (line search failure at $\|m\|=2.2$); in two dimensions this variant was robust.
+
+\paragraph{Robustness of IQN-ILS.} On the coupled solver, IQN-ILS of ExaDG failed in every
+configuration we tried (\cref{tab:pw_iqn}), always inside the structure solve: the linear solver
+of the Newton step stagnates (also with the factorised matrix as preconditioner) or the damped
+Newton iteration does not converge. All optimisation-based methods, which load the structure with
+the dead traction of the control and the area ratio of the frozen geometry, ran with the same
+structure solver without failure; Dirichlet--Neumann has to use the pulled-back (follower) load
+in ExaDG, which makes the tangent of the structure non-symmetric. Diagnostics of the IQN-ILS
+iterates exclude a blow-up of the iterates: in the steps before the failure the iterate deviates
+by at most $5\%$ from the converged displacement and the updates are $4$--$8\%$ of it, in norm.
+The least-squares coefficients, however, reach $10^2$--$10^3$ (combinations of nearly dependent
+secant columns that cancel), and the failure occurs in the steps where they are largest; the same
+coefficients appear on the dual-splitting solver without failure. Whether a local perturbation of
+the thin wall, invisible in the norm, or the follower load causes the failure is not yet clear;
+until then the comparison with Dirichlet--Neumann rests on the dual-splitting solver.
+
+\begin{table}[ht]\centering
+\caption{Pressure wave, configuration B, coupled solver: IQN-ILS of ExaDG in different
+configurations, $\mathrm{RelTol}=10^{-4}$, and the part of the structure solve that fails.}\label{tab:pw_iqn}
+\begin{tabular}{lcl}
+\toprule
+configuration & fails at & structure solve\\
+\midrule
+default (reuse $10$, restart $2$), AMG built once & $3.0$~ms & linear solver\\
+AMG rebuilt every $10$ steps (and below) & $10.8$~ms & damped Newton\\
+\quad restart factor $1$ & $3.1$~ms & linear solver\\
+\quad reuse of $4$ steps & $15.9$~ms & linear solver\\
+\quad no reuse & $6.5$~ms & damped Newton\\
+\quad penalty parameters from the extrapolation & $0.6$~ms & linear solver\\
+\quad structure tolerance $10^{-6}$ & $10.5$~ms & damped Newton\\
+\quad sparse direct structure preconditioner & $8.1$~ms & linear solver\\
+dead load, as in the optimisation-based methods & -- & not admitted by ExaDG\\
+\bottomrule
+\end{tabular}
+\end{table}
+
 %=================================================================================================
 \section{Conclusions and outlook}\label{sec:conclusions}
 %=================================================================================================
@@ -3650,6 +3853,19 @@ preconditioned like GN, with the trust region in the norm of the inverse precond
 $23$ times fewer tangent solves in the hard case and is as cheap as GN. SD and L-BFGS advance along
 one direction per state and are not improved by the coarse space or by a subspace minimisation
 over the steps of the solve.
+\item The three-dimensional pressure wave (\cref{sec:pressure_wave}) is a harder test: $67$
+eigenvalues with $\lambda-1>1$ instead of $3$, five times more fresh directions per step than
+FSI2, independent of the mesh. On the dual-splitting solver of the ExaDG configuration the secant
+method needs half the evaluations of IQN-ILS and is $1.9$ times faster; on the coupled solver,
+which the exact derivatives require and which costs $22$ times more per fluid solve, interface
+Newton is the fastest method, L-BFGS matches the secant method, and GN and TR need the coarse
+space ($3.3$--$3.7$ times faster with it, still $2.6$ times the secant method). IQN-ILS fails on the
+coupled solver in all tried configurations inside the structure solves, with large least-squares
+coefficients but without large iterates. The configuration of the ExaDG input file has a
+discretisation error of about $30\%$ ($Q_1$ wall with one element across the thickness), the
+affordable resolutions about $10\%$; a coupling tolerance of $10^{-3}$--$10^{-4}$ leaves the
+solution unchanged to $0.4\%$. The study also revealed a defect of the deal.II point evaluation
+for vector-valued linear elements, which made the adjoint wrong for $Q_1$ structures.
 \end{enumerate}
 Open points are the source of the energy that feeds the high-frequency mode of
 \cref{sec:instabilities}, which the dissipation of the structure integrator only suppresses, the
@@ -3658,7 +3874,7 @@ periodic regime as a test case for the initial Jacobians of
 (\cref{sec:fast_periodic}), a face-wise $L^2$ projection of the flux traction that makes the force
 transfer exactly conservative, the stagnated steps of the secant method with the flux traction at
 polynomial degree $8$ (\cref{sec:final_comparison}), a test case on which the per-step problem is strongly nonlinear
-(implicit geometry with shape derivatives, implicit convection, larger time steps), fewer tangent solves for the derivative-based methods, the coarse space of \cref{sec:preconditioning} with many subdomains (three dimensions, parallel structure), a cheap
+(implicit geometry with shape derivatives, implicit convection, larger time steps), fewer tangent solves for the derivative-based methods, the coarse space of \cref{sec:preconditioning} with many subdomains (three dimensions, parallel structure), the failure of IQN-ILS and of interface Newton with difference-quotient tangents on the pressure wave (\cref{sec:pressure_wave}), a cheaper coupled fluid solver for three-dimensional problems, a cheap
 preconditioner of the convective velocity block that would allow larger time steps
 (\cref{sec:fast_fluid}), the sensitivity
 of the secant method to the fluid tolerance on the limit cycle (\cref{sec:fast_tolerances}), the
@@ -3832,6 +4048,23 @@ parameters \code{StructureDensity} and \code{TimeStepSize}. Inputs in
 space without recycled inverses), \code{hd_*}, \code{pp_*}, \code{gh_*} (\cref{tab:hard}),
 \code{fl_*}, \code{gl_*} (\cref{tab:fsi2_prec}).
 
+For \cref{sec:pressure_wave}: the correction of \code{InterfaceCoupling::add_transpose} for
+vector-valued $Q_1$ elements; the transpose test of the structure-to-fluid evaluation in the native
+diagnostics; the optional parameters of the application \code{pressure_wave} (\code{EndTime},
+\code{TimeStepSize}, \code{OutputInterval}, \code{CoupledFluidSolver}, \code{CoupledSolverAbsTol},
+\code{CoupledSolverRelTol}, \code{CoupledVelocityPreconditioner}, \code{CoupledSchurPreconditioner},
+\code{CoupledSchurDirect}, \code{FluidSolverRelTol}, \code{ALESolverRelTol},
+\code{StructureDensity}, \code{PullBackTraction}, \code{SpectralRadius},
+\code{StructurePreconditioner}, \code{StructurePreconditionerUpdate},
+\code{StructureNewtonRelTol}, \code{StructureLinearRelTol}); one line per iteration of IQN-ILS
+with the norms of residual, iterate and update and the largest least-squares coefficient. Inputs
+in \code{doc/fsi_optimal_control/inputs}: \code{pw_*} (first tests, calibration on $20$ steps,
+derivative verification, spectrum), \code{cf_vd_*} (adjoint test with $Q_1$ and $Q_2$ structures
+in FSI2), \code{pr_*} (\cref{tab:pw_resolution}), \code{tq_*} (\cref{tab:pw_tolerance}),
+\code{ss_*} (structure solver), \code{cmp_*}, \code{cmp5_*} (\cref{tab:pw_methods}),
+\code{iqr_*}, \code{iqs_*}, \code{iqd_*} (\cref{tab:pw_iqn} and diagnostics); the solver is
+\code{build/applications/fluid_structure_interaction/pressure_wave/solver}.
+
 \paragraph{Inputs.} \code{input_optimal_control.json} (native traction, \cref{alg:qn}) and
 \code{input_optimal_control_velocity.json} (velocity mismatch, fluid control, interface Newton
 with frozen Jacobian and derivative verification) in
@@ -3864,6 +4097,9 @@ methods. \emph{SIAM J.\ Numer.\ Anal.} 19 (1982) 400--408.
 \bibitem{Degroote2009} J.~Degroote, K.-J.~Bathe, J.~Vierendeels. Performance of a new partitioned
 procedure versus a monolithic procedure in fluid--structure interaction. \emph{Comput.\ Struct.}
 87 (2009).
+\bibitem{Formaggia2001} L.~Formaggia, J.-F.~Gerbeau, F.~Nobile, A.~Quarteroni. On the coupling of
+3D and 1D Navier--Stokes equations for flow problems in compliant vessels. \emph{Comput.\ Methods
+Appl.\ Mech.\ Engrg.} 191 (2001) 561--582.
 \bibitem{GunzburgerHeinkenschlossLee2000} M.~D.~Gunzburger, M.~Heinkenschloss, H.~K.~Lee. Solution
 of elliptic partial differential equations by an optimization-based domain decomposition method.
 \emph{Appl.\ Math.\ Comput.} 113 (2000).
