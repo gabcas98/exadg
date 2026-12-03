@@ -166,6 +166,29 @@ enum class StoppingCriterion
   DisplacementResidual
 };
 
+/*
+ * Transfer of the fluid traction to the structure (NativeTraction):
+ *   Evaluation: the interpolated fluid stress is evaluated at the quadrature points of the
+ *     structure and projected, t_s = Pi_s P_f t_f (load int_Gamma_s t_f . psi ds_s);
+ *   Variational: the load is integrated on the fluid faces against the structure shape functions
+ *     evaluated there, int_Gamma_f t_f . (E_f psi) ds_f, i.e. the transpose of the evaluation E_f
+ * of the structure velocity at the fluid points (conservative: total force and interface work of
+ *     the fluid are transferred exactly; the fluid-to-structure map is the adjoint of the
+ *     structure-to-fluid map). The fluid sees the structure velocity only at its quadrature
+ *     points, and the transpose returns this aliasing to the structure (spurious large eigenvalues
+ *     of the interface operator on coarse fluid meshes);
+ *   Mortar: the Dirichlet data of the fluid are the face-wise L2 projection Pi_f of the structure
+ *     velocity onto the trace space Q_k of the fluid faces (computed with the over-integration
+ *     rule), the load is its transpose, int_Gamma_f t_f . (Pi_f E_f psi) ds_f: symmetric,
+ *     conservative and free of aliasing. Changes the velocity transfer as well.
+ */
+enum class TractionTransfer
+{
+  Evaluation,
+  Variational,
+  Mortar
+};
+
 struct Parameters
 {
   Parameters()
@@ -231,6 +254,7 @@ struct Parameters
       spectrum_diagnostics_file(""),
       formulation(Formulation::NativeTraction),
       stopping_criterion(StoppingCriterion::DisplacementResidual),
+      traction_transfer(TractionTransfer::Evaluation),
       tangent_difference(TangentDifference::Analytic),
       geometry_in_state(false),
       qn_reuse(8),
@@ -668,6 +692,16 @@ struct Parameters
                         "the partitioned solvers of ExaDG).",
                         Patterns::Enum<StoppingCriterion>(),
                         false);
+      prm.add_parameter("TractionTransfer",
+                        traction_transfer,
+                        "NativeTraction: transfer of the fluid traction to the structure, "
+                        "Evaluation (at the structure quadrature points, then L2 projection) or "
+                        "Variational (integrated on the fluid faces against the structure shape "
+                        "functions: transpose of the velocity transfer, conservative) or Mortar "
+                        "(velocity transferred by the face-wise L2 projection onto the fluid trace "
+                        "space, traction by its transpose).",
+                        Patterns::Enum<TractionTransfer>(),
+                        false);
       prm.add_parameter("Formulation",
                         formulation,
                         "Interface conditions of the state (VelocityMismatch or NativeTraction).",
@@ -897,6 +931,7 @@ struct Parameters
 
   Formulation       formulation;
   StoppingCriterion stopping_criterion;
+  TractionTransfer  traction_transfer;
   TangentDifference tangent_difference;
   bool              geometry_in_state;
   unsigned int      qn_reuse;

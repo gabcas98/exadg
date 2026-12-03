@@ -94,6 +94,13 @@ times faster. On the three-dimensional pressure wave in an elastic tube, whose i
 has a broad cluster of $67$ outliers, the secant method is $1.9$ times faster than IQN-ILS on the
 dual-splitting fluid solver; on the coupled solver interface Newton is the fastest method and the
 normal equations need the coarse space, while IQN-ILS fails inside the structure solves.
+If the traction is transferred by the transpose of the velocity transfer (a mortar transfer), the
+interface operator is self-adjoint and bounded below by the identity in the compliance energy of the
+structure, and a deflation--Chebyshev bound on the number of Krylov directions per step holds; it
+exceeds GMRES by one to two iterations in all $13$ measured spectra, explains the cost of every
+method by the number of mesh-independent outliers, and, through Weyl's law, the many outliers of a
+two-dimensional interface. The evaluation-based transfer of the native scheme is not adjoint, but
+more accurate on coarse fluid meshes.
 \end{abstract}
 
 \noindent\textbf{Keywords:} fluid--structure interaction; partitioned coupling; optimisation-based
@@ -1015,6 +1022,108 @@ $C_t\approx C_s$ the two costs are close. Recycling the information of previous 
 (recycled inverses, secant pairs of previous steps) increases $\kappa$ of the first directions,
 the predictor of the control reduces $\varrho$, and the tolerance enters through
 $\ln\varrho$: one decade of $\tau$ saves about $1/\log_{10}(1/\kappa)$ directions per step.
+
+\subsection{Spectral theory of the interface operator}\label{sec:spectral_theory}
+
+The cost model \eqref{eq:directions} contains the contraction $\kappa$ as a fitted parameter. This
+subsection derives the number of directions from the spectrum of the linearised interface operator
+and identifies the conditions under which the derivation is rigorous; \cref{sec:theory_results}
+verifies it.
+
+\paragraph{Structure of the operator.} With the explicit geometry, the tangent of the native
+formulation has the form \eqref{eq:block_structure}, $S=I-FV$. Write the transfer of the structure
+velocity to the Dirichlet data of the fluid as a linear map $T$ (structure trace $\to$ values of the
+data at the fluid quadrature points), and the load that the fluid traction exerts on the structure
+as $\M F x = -T^{\top}\Phi\,T x$ for an interface velocity $x$, with the matrix $\Phi$ that maps the
+Dirichlet data of the fluid step to the weighted traction at its quadrature points. The structure
+part is $V=C\M$, $C=c_v R\,K^{-1}R^{\top}$, with the restriction $R$ to the interface degrees of
+freedom and the tangent $K$ of the time-discrete structure (area ratio $j=1$, else $L_s$ replaces
+$\M$). Then
+\begin{equation}\label{eq:S_factored}
+  S = I + \M^{-1}T^{\top}\Phi\,T\,C\M .
+\end{equation}
+
+\begin{assumption}\label{ass:symmetry}
+(i) $K$ is symmetric positive definite (hyperelastic material, Newmark-type integrator; then $C$ is
+symmetric positive semidefinite, definite on the interface). (ii) $\Phi$ is symmetric positive
+semidefinite. (iii) The traction is transferred by the transpose $T^{\top}$ of the velocity transfer.
+\end{assumption}
+
+Assumption (ii) holds when the fluid step is the minimisation of a quadratic energy in the velocity
+under the incompressibility constraint, with the Dirichlet data imposed weakly (symmetric interior
+penalty), and the traction is the variationally consistent flux: then $\Phi$ is the Hessian of the
+reduced energy with respect to the data. For the coupled solver with the explicit convective term
+the system matrix is symmetric (\cref{lem:symmetry}); the only non-symmetric contribution is the
+explicit convective flux of the inflow data, which is of the order of the convective velocity and
+measured below at $10^{-5}$ relative to $\Phi$. Assumption (iii) is the condition that the two
+transfers of a partitioned scheme are adjoint to each other, as in mortar methods
+\cite{BernardiMadayPatera1994}: the evaluation $E_f$ of the velocity at the fluid points and the
+traction transfer $\Pis P_f$ of \cref{sec:native} do not satisfy it.
+
+\begin{lemma}[Self-adjointness]\label{lem:selfadjoint}
+Under \cref{ass:symmetry}, $S$ is self-adjoint and $S\ge I$ in the inner product
+$\langle x,y\rangle_B=x^{\top}\M C\M y$, the compliance energy of the interface load. Its eigenvalues
+are real, $\lambda_i=1+a_i$ with $a_i\ge0$, and it has a $B$-orthonormal basis of eigenvectors.
+\end{lemma}
+
+\begin{proof}
+$B(S-I)=\M C\M\,\M^{-1}T^{\top}\Phi TC\M=(TC\M)^{\top}\Phi\,(TC\M)$ is symmetric positive
+semidefinite, and $B=\M C\M$ is symmetric positive definite on the interface.
+\end{proof}
+
+The eigenvalues $a_i$ are the Rayleigh quotients of the generalised problem
+\begin{equation}\label{eq:rayleigh}
+  a(x)=\frac{(Tx)^{\top}\Phi\,(Tx)}{x^{\top}C^{-1}x},
+\end{equation}
+the energy that the fluid step stores for the interface velocity $x$ divided by the energy that the
+structure needs to produce it. $C^{-1}$ is, up to $c_v$, the Steklov--Poincar\'e operator of the
+time-discrete structure, $c_v^{-1}(c_a\,\M_s+K_s)$ condensed to $\G$, with an inertial part
+proportional to $\rho_s/\Delta t$ and an elastic part proportional to $\Delta t$; $\Phi$ has an
+added-mass part proportional to $\rho_f/\Delta t$ and a viscous part. Modes whose structure energy is
+inertial therefore have $a\propto\rho_f/\rho_s$, independent of $\Delta t$ in the limit; modes whose
+structure energy is elastic (stiff modes, e.g.\ a change of the volume of the structure) are
+independent of $\rho_s$ and grow as $\Delta t$ decreases until the inertia takes over.
+
+\begin{proposition}[Directions per time step]\label{prop:directions}
+Under \cref{ass:symmetry}, GMRES in the inner product $B$ (equivalently, MINRES or the conjugate
+residual method) applied to $Sd=-m$ reduces the residual by the factor $\varrho$ after at most
+\begin{equation}\label{eq:n_bound}
+  n(\varrho)=\min_{k\ge0}\Big(k+\Big\lceil\frac{\ln(2\varrho)}{\ln\big(1/r(a_{k+1})\big)}\Big\rceil\Big),
+  \qquad r(\delta)=\frac{\sqrt{1+\delta}-1}{\sqrt{1+\delta}+1},
+\end{equation}
+iterations, $a_1\ge a_2\ge\dots$. The secant method applied to an affine residual needs $n(\varrho)$
+directions as well \cite{WalkerNi2011}.
+\end{proposition}
+
+\begin{proof}
+For a $B$-self-adjoint operator the GMRES residual satisfies
+$\|r_n\|_B\le\min_{p(0)=1,\deg p\le n}\max_i|p(\lambda_i)|\,\|r_0\|_B$. Take
+$p(z)=\prod_{i\le k}(1-z/\lambda_i)\,\tau_j(z)$ with $j=n-k$ and the shifted Chebyshev polynomial
+$\tau_j$ of the interval $[1,1+a_{k+1}]$ normalised by $\tau_j(0)=1$. The first factor vanishes at
+the $k$ outliers, and on the remaining spectrum, $1\le z\le1+a_{k+1}\le\lambda_i$, every factor has
+modulus at most $1-1/\lambda_i<1$; the second factor is bounded by $2r(a_{k+1})^j$ there
+\cite{Saad2003}. Minimise over $k$.
+\end{proof}
+
+The bound \eqref{eq:n_bound} makes the cost model precise: the first $k$ directions remove the
+outliers exactly, the rest contract with $r(a_{k+1})\approx a_{k+1}/4$, and the best $k$ is the
+number of eigenvalues above a level $\delta\approx0.1$--$1$. A coarse space of the $k$ largest modes
+(\cref{sec:preconditioning}) removes the first $k$ terms, so that the remaining iterations follow
+from \eqref{eq:n_bound} applied to $a_{k+1},a_{k+2},\dots$. The methods use the $\M$ inner product
+rather than $B$; since $\|x\|_{\M}^2\le\kappa(B^{-1}\M)\|x\|_B^2$, this adds at most
+$\ln\kappa(B^{-1}\M)^{1/2}/\ln(1/r)$ iterations, and it adds none in the tests below.
+
+\paragraph{The number of outliers.} If $S-I$ is, for the continuous problem, a compact operator of
+order $-s$ on the interface manifold of dimension $d_\G=d-1$, Weyl's law gives the eigenvalue decay
+$a_i\sim A\,i^{-s/d_\G}$ \cite{Shubin2001} and the count $N(\delta)=\#\{a_i>\delta\}\sim
+|\G|(A/\delta)^{d_\G/s}$. The discrete eigenvalues converge to those of the continuous operator, so
+that the outliers, and with them $n(\varrho)$, do not depend on the mesh, while the tail is cut off
+by the resolution of the interface. The same added-mass level $A$ therefore produces more outliers
+on a two-dimensional interface than on a one-dimensional one, and the number of directions per step
+of every Krylov-type method grows with $A^{d_\G/s}$. The exponent $s$ is not derived here; the
+measurements below give $s/d_\G\approx1.5$--$2$ in two and $0.6$--$0.75$ in three dimensions, i.e.\
+$s\approx1.2$--$2$ in both, between the order $-1$ of an inertia-dominated and the order $-2$ of a
+stiffness-dominated structure response combined with the order $-1$ of the added mass.
 
 \subsection{Newton's method with an inexact Jacobian}\label{sec:newton_error}
 
@@ -3699,6 +3808,141 @@ dead load, as in the optimisation-based methods & -- & not admitted by ExaDG\\
 \end{tabular}
 \end{table}
 
+\subsection{Verification of the spectral theory and adjoint interface transfers}\label{sec:theory_results}
+
+\paragraph{Setup.} The dense $S$ and $\M$ of \cref{sec:preconditioning} are now written together
+with the dense structure part $V$ (one linearised structure solve per column) and the coordinates of
+the interface degrees of freedom (\code{SpectrumDiagnosticsFile}; offline scripts
+\code{doc/fsi\_optimal\_control/spectral\_theory.py}). All FSI2 cases start from rest with the
+configuration of \cref{tab:spectrum} (coupled fluid solver, flux traction, $Q_4$ structure, constant
+$\Delta t$, spectrum after $20$ steps) and vary one parameter; the three-dimensional case is
+configuration A of the pressure wave (dual splitting, difference-quotient tangents). GMRES runs on
+the dense $S$ in the $\M$ inner product with random right-hand sides and $\varrho=10^5$.
+
+\paragraph{The bound.} \Cref{tab:theory_bound} compares \eqref{eq:n_bound} with GMRES. In all $13$
+cases the bound exceeds the iterations by $1$--$2.3$, although the methods use the $\M$ inner
+product and the transfer of \cref{sec:native} violates \cref{ass:symmetry}: the eigenvalues are real
+(imaginary parts below $2\cdot10^{-3}$) and the eigenvector bases well conditioned ($8$--$32$
+without the trivial eigenspace). The bound reproduces the iterations with the offline coarse space
+(\cref{tab:coarse_offline}) as well, applied to $a_{k+1},a_{k+2},\dots$: base $9,7,6,5,4,3$ for
+$k=0,2,4,8,16,24$ against $8.0,6.0,5.7,4.0,3.3,3.0$; $\Delta t=2.5\cdot10^{-4}$: $14,12,10,7,5,4$
+against $11.7,10.0,8.0,6.3,5.0,4.0$; $\rho_s/\rho_f=0.1$: $18,16,14,10,5,4$ against
+$16,14,12,8,5,4$. The best $k$ of \eqref{eq:n_bound} is $2$--$5$ in FSI2 with $\rho_s/\rho_f\ge1$,
+$10$--$12$ for $\rho_s/\rho_f=0.1$, and the iteration count is set by the number of eigenvalues above
+$0.1$--$1$, not by $\lambda_{\max}$.
+
+\begin{table}[ht]\centering
+\caption{Spectrum of $S$ and directions per step: largest eigenvalues $a_i=\lambda_i-1$, number of
+eigenvalues with $a>1$ and $a>0.1$, GMRES iterations on the dense $S$ ($\M$ inner product, mean of
+three random right-hand sides, $\varrho=10^5$) and the bound \eqref{eq:n_bound} with the minimising
+$k$. FSI2 base: $\Delta t=10^{-3}$, $\rho_s/\rho_f=10$, fluid $Q_3$ refined once, structure $Q_4$.}
+\label{tab:theory_bound}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+case & $a_1$ & $a_2$ & $a_3$ & $N_{>1}$ & $N_{>0.1}$ & GMRES & bound & $k$\\
+\midrule
+$\Delta t=4\cdot10^{-3}$ & 2.94 & 1.67 & 0.87 & 2 & 8 & 7.0 & 9 & 2\\
+$\Delta t=2\cdot10^{-3}$ & 6.34 & 3.08 & 0.92 & 2 & 11 & 7.7 & 9 & 2\\
+base & 21.99 & 3.56 & 1.07 & 3 & 17 & 8.0 & 9 & 3\\
+$\Delta t=5\cdot10^{-4}$ & 60.76 & 5.20 & 1.86 & 4 & 23 & 9.3 & 11 & 2\\
+$\Delta t=2.5\cdot10^{-4}$ & 130.93 & 9.69 & 4.02 & 8 & 26 & 12.0 & 14 & 3\\
+$\rho_s/\rho_f=3$ & 25.03 & 10.31 & 3.07 & 5 & 21 & 10.0 & 12 & 3\\
+$\rho_s/\rho_f=1$ & 29.27 & 26.20 & 8.63 & 8 & 22 & 13.0 & 15 & 5\\
+$\rho_s/\rho_f=0.1$ & 274.09 & 78.24 & 42.54 & 12 & 26 & 16.0 & 18 & 10\\
+$\rho_s/\rho_f=0.1$, $\Delta t=4\cdot10^{-3}$ & 248.40 & 62.34 & 24.81 & 7 & 11 & 12.0 & 13 & 6\\
+fluid not refined & 22.08 & 3.50 & 1.04 & 3 & 12 & 8.0 & 9 & 3\\
+fluid refined twice & 21.94 & 3.59 & 1.08 & 3 & 22 & 8.0 & 9 & 3\\
+structure refined & 21.97 & 3.56 & 1.07 & 3 & 17 & 8.0 & 9 & 3\\
+pressure wave (3D) & 325.76 & 36.83 & 13.70 & 67 & 240 & 15.7 & 18 & 4\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Structure of the spectrum.} The outliers do not depend on the mesh: $a_1,a_2,a_3$ agree
+to $0.5\%$ for the fluid refined zero, one and two times and for the refined structure ($262$ and
+$526$ interface unknowns), and GMRES needs $8.0$ iterations in all four cases, while the tail
+converges from below ($a_{10}=0.12,0.23,0.24$; $a_{20}=0.009,0.079,0.117$). The eigenvectors (from
+the coordinates of the dofs) show two kinds of outliers, as predicted by \eqref{eq:rayleigh}. The
+largest one of the base case is a smooth squeeze of the flag, normal velocities of opposite sign on
+its upper and lower side, i.e.\ a change of its volume that the incompressible fluid must
+accommodate along the channel; it is a stiff mode, almost independent of $\rho_s$ ($22.0$, $25.0$,
+$29.3$ for $\rho_s/\rho_f=10,3,1$) and growing like $\Delta t^{-1.2}$. The next ones move both
+sides in the same direction (bending and translation); they are inertial, $a_2=3.6,10.3,26.2$ for
+$\rho_s/\rho_f=10,3,1$, and for $\rho_s/\rho_f=0.1$ the largest eigenvalue $274\approx10\,a_2(1)$ is
+of this kind. The decay of the tail, fitted as $a_i\sim A\,i^{-p}$ above the resolution cut-off,
+has $p\approx1.5$--$2$ in two dimensions and $p\approx0.6$--$0.75$ for the pressure wave: with the
+same order of the operator, the two-dimensional interface halves the exponent and multiplies the
+number of outliers, $67$ eigenvalues above one against $3$--$12$ in FSI2.
+
+\paragraph{The symmetry of the transfer.} With the dense $V$ the fluid part $F=(I-S)V^{-1}$ is
+available. $V\M^{-1}$ is symmetric to $3\cdot10^{-7}$ (\cref{ass:symmetry}(i)), but $\M F$ is not:
+the relative antisymmetric part is $0.46$, $0.41$ and $0.31$ for the fluid refined zero, one and two
+times, independent of the area ratio and almost of the traction evaluation (nodal or flux,
+$0.4\%$), and the symmetric part of $S-I$ in the $B$ inner product is indefinite (smallest
+eigenvalue $-22$, $-10$, $-3.7$). The transfer of \cref{sec:native} evaluates the velocity at the
+fluid points ($E_f$) but the traction at the structure points ($\Pis P_f$); its asymmetry decreases
+with the fluid mesh and vanishes for the continuous problem. The option
+\code{OptimalControl/TractionTransfer} offers two adjoint transfers:
+\begin{itemize}
+\item \emph{Variational}: the load $\int_{\G_f}T_f\cdot(E_f\psi)\dd a$ is integrated on the fluid
+faces with the standard rule of the fluid, i.e.\ by $E_f^{\top}W$; the velocity transfer is unchanged.
+\item \emph{Mortar}: the Dirichlet data of the fluid are the face-wise $L^2$ projection $\Pif E_f
+v_s$ onto the trace space $Q_k$ of the fluid faces (tensor Legendre basis in the reference
+coordinates of the face, computed from the values at the over-integration points), and the load is
+the transpose $E_f^{\top}\Pif^{\top}W$; both directions are $L^2$ projections and the scheme is
+conservative.
+\end{itemize}
+Both satisfy \cref{ass:symmetry}(iii); the adjoint tests hold to $10^{-8}$ and the transpose of
+$\Pif E_f$ to $10^{-16}$. Integrating the variational load with the over-integration rule instead
+breaks the symmetry ($0.5$) and made the coupling diverge: the load must be integrated with the rule
+by which the data enter the fluid.
+
+\begin{table}[ht]\centering
+\caption{Interface transfers, FSI2 base configuration with the fluid refined $0/1/2$ times:
+relative antisymmetric part of $\M F$, smallest eigenvalue of the $B$-symmetric part of $S-I$, largest
+eigenvalue $a_1$, states per time step of the secant method and error of the horizontal tip
+displacement on $t\in[0,0.5]$~s (from rest) at the fluid refined once, relative to the same transfer
+with the fluid refined twice. The two transfers differ by $1.7\%$ with the fluid refined twice.}
+\label{tab:transfer}
+\begin{tabular}{lccccc}
+\toprule
+transfer & $\|\mathrm{skew}(\M F)\|/\|\M F\|$ & $\min\operatorname{eig}$ & $a_1$ & states/step & error\\
+\midrule
+evaluation & $0.46/0.41/0.31$ & $-22/-10/-3.7$ & $22.1/22.0/21.9$ & $6.1/6.4/6.3$ & $7.4\%$\\
+variational & $1.4/3.7/4.6\cdot10^{-4}$ & $-0.02/-0.02/-0.03$ & $203/83/39$ & -- & --\\
+mortar & $1.8/9.1/15\cdot10^{-6}$ & $\ge-10^{-10}$ & $150/68/31$ & $7.9/7.3/6.9$ & $10.6\%$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\Cref{tab:transfer} summarises the result. With the mortar transfer \cref{lem:selfadjoint} holds to
+the remaining non-symmetry of the explicit convective boundary flux ($10^{-5}$), the symmetric part
+is positive semidefinite, and \cref{prop:directions} is a theorem for this discretisation; GMRES in
+the $B$ and $\M$ inner products needs $10.0$ and $10.7$ iterations (fluid refined once,
+$\varrho=10^5$), the bound $12$. The adjoint transfers, however, change the spectrum on coarse fluid
+meshes: their largest eigenvalue converges to the same limit as that of the evaluation transfer,
+but from far above ($150,68,31$ against $22$; difference $128,46,9$). The eigenvector is again a
+squeeze of the flag, but oscillating along the flag and concentrated on a few nodes of the
+structure: the fluid, which resolves the interface with the coarser mesh, responds to these normal
+velocities too stiffly, and the symmetric transfer returns the whole response to the structure,
+whereas the evaluation of the traction at the structure points does not. The variational transfer
+adds aliasing (the fluid sees the structure velocity only at its quadrature points) and is the
+worst. In the time-dependent runs the mortar transfer needs $10$--$30\%$ more states per step on the
+coarse meshes, and its error with the fluid refined once is $10.6\%$ against $7.4\%$; with the fluid
+refined twice the two transfers agree to $1.7\%$. This is the dichotomy found for the shear
+traction in \cref{sec:consistency}: a transfer that is adjoint to the velocity transfer
+overestimates the coupling on unresolved meshes, the evaluation underestimates it, and both
+converge to the same limit.
+
+\paragraph{Consequences.} The number of directions per time step is a property of the coupled
+problem, not of the method: \eqref{eq:n_bound} bounds every Krylov-type method (secant, interface
+Newton, Dirichlet--Neumann with IQN-ILS), and the measured counts of all methods in
+\cref{tab:spectrum} lie within two of the bound. A method can only be faster by changing the
+spectrum (coarse space, recycled inverses: deflation of the outliers) or the reduction $\varrho$
+(predictors, tolerances), which is what the ingredients of \cref{sec:fast} do. The default transfer
+remains the evaluation, which is more accurate on coarse fluid meshes; the mortar transfer is the
+one for which the theory is exact and the force transfer conservative.
+
 %=================================================================================================
 \section{Conclusions and outlook}\label{sec:conclusions}
 %=================================================================================================
@@ -3866,13 +4110,25 @@ discretisation error of about $30\%$ ($Q_1$ wall with one element across the thi
 affordable resolutions about $10\%$; a coupling tolerance of $10^{-3}$--$10^{-4}$ leaves the
 solution unchanged to $0.4\%$. The study also revealed a defect of the deal.II point evaluation
 for vector-valued linear elements, which made the adjoint wrong for $Q_1$ structures.
+\item The number of fresh directions per time step follows from the spectrum
+(\cref{sec:spectral_theory,sec:theory_results}). If the traction is transferred by the transpose of
+the velocity transfer, the interface operator is self-adjoint and $\ge I$ in the compliance energy
+of the structure, and Krylov-type methods need at most $\min_k\big(k+\lceil\ln(2\varrho)/
+\ln(1/r(a_{k+1}))\rceil\big)$ directions, $r(\delta)\approx\delta/4$; the bound exceeds GMRES by
+$1$--$2$ iterations in $13$ cases and predicts the iterations with a coarse space. The outliers are
+mesh-independent stiff (volume) and inertial (added-mass) modes; their number, not the largest
+eigenvalue, sets the cost, and it grows with the dimension of the interface (Weyl's law), which
+explains the pressure wave. The transfer of the native scheme is not adjoint (antisymmetric part
+$0.3$--$0.46$, vanishing with $h$); a mortar transfer ($L^2$ projections in both directions) makes
+the theory exact and the force transfer conservative, but overestimates the squeeze modes on coarse
+fluid meshes ($a_1=68$ against $22$) and costs $10$--$30\%$ more states there.
 \end{enumerate}
 Open points are the source of the energy that feeds the high-frequency mode of
 \cref{sec:instabilities}, which the dissipation of the structure integrator only suppresses, the
 periodic regime as a test case for the initial Jacobians of
 \cref{sec:initial_jacobian}, the second Newton iteration on the limit cycle
-(\cref{sec:fast_periodic}), a face-wise $L^2$ projection of the flux traction that makes the force
-transfer exactly conservative, the stagnated steps of the secant method with the flux traction at
+(\cref{sec:fast_periodic}), a mortar transfer that is as accurate as the evaluation on coarse fluid meshes (e.g.\ with
+a stabilised or coarser trace space), the stagnated steps of the secant method with the flux traction at
 polynomial degree $8$ (\cref{sec:final_comparison}), a test case on which the per-step problem is strongly nonlinear
 (implicit geometry with shape derivatives, implicit convection, larger time steps), fewer tangent solves for the derivative-based methods, the coarse space of \cref{sec:preconditioning} with many subdomains (three dimensions, parallel structure), the failure of IQN-ILS and of interface Newton with difference-quotient tangents on the pressure wave (\cref{sec:pressure_wave}), a cheaper coupled fluid solver for three-dimensional problems, a cheap
 preconditioner of the convective velocity block that would allow larger time steps
@@ -4115,6 +4371,12 @@ R.~Scheichl. Abstract robust coarse spaces for systems of PDEs via generalized e
 overlaps. \emph{Numer. Math.} 126 (2014) 741--770.
 \bibitem{Stenberg1995} R.~Stenberg. On some techniques for approximating boundary conditions in the
 finite element method. \emph{J.\ Comput.\ Appl.\ Math.} 63 (1995).
+\bibitem{Saad2003} Y.~Saad. \emph{Iterative Methods for Sparse Linear Systems}, 2nd ed. SIAM,
+Philadelphia, 2003.
+
+\bibitem{Shubin2001} M.~A.~Shubin. \emph{Pseudodifferential Operators and Spectral Theory}, 2nd ed.
+Springer, Berlin, 2001.
+
 \bibitem{Steihaug1983} T.~Steihaug. The conjugate gradient method and trust regions in large scale
 optimization. \emph{SIAM J.\ Numer.\ Anal.} 20 (1983).
 \bibitem{ToselliWidlund2005} A.~Toselli, O.~Widlund. \emph{Domain Decomposition Methods ---

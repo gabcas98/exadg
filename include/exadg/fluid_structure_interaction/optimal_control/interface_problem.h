@@ -23,6 +23,7 @@
 #define EXADG_FLUID_STRUCTURE_INTERACTION_OPTIMAL_CONTROL_INTERFACE_PROBLEM_H_
 
 // deal.II
+#include <deal.II/base/function.h>
 #include <deal.II/base/mpi.h>
 #include <deal.II/lac/diagonal_matrix.h>
 #include <deal.II/lac/full_matrix.h>
@@ -31,6 +32,7 @@
 #include <deal.II/lac/solver_cg.h>
 #include <deal.II/lac/solver_control.h>
 #include <deal.II/lac/vector.h>
+#include <deal.II/numerics/vector_tools_interpolate.h>
 
 // C/C++
 #include <array>
@@ -166,6 +168,7 @@ public:
     structure_space.dof_index   = structure->pde_operator->get_dof_index();
     structure_space.quad_index  = structure->pde_operator->get_quad_index_public();
     structure_space.ids         = structure_interface_ids;
+    coupling_tolerance          = geometric_tolerance;
 
     fluid_space.matrix_free  = &fluid->pde_operator->get_matrix_free();
     fluid_space.dof_index    = fluid->pde_operator->get_dof_index_velocity();
@@ -340,6 +343,10 @@ public:
 
     use_dense_metrics = (s_m != 0.0 or s_c != 0.0);
     spectrum_file     = param.spectrum_diagnostics_file;
+    traction_transfer = param.traction_transfer;
+    AssertThrow(traction_transfer == TractionTransfer::Evaluation or
+                  formulation == Formulation::NativeTraction,
+                dealii::ExcMessage("TractionTransfer::Variational requires NativeTraction."));
 
     AssertThrow(control_space == ControlSpace::Structure or
                   (not use_dense_metrics and
@@ -466,6 +473,7 @@ public:
   {
     geometry_displacement = displacement;
     setup_trace_space(fluid_space);
+    mortar_cache.clear();
     // new geometry of the outer loop: the affine pairs belong to another fluid operator
     clear_affine_pairs();
     tangent_pool.fresh = false;
@@ -500,10 +508,9 @@ public:
     }
     else
     {
-      fluid_to_structure->update_data(stress);
       VectorType rhs;
       initialize_vector(rhs);
-      integrate_container(structure_space, rhs, *fluid_at_structure, false);
+      traction_load(rhs, stress);
       solve_mass(structure_space, dst, rhs);
     }
   }
@@ -825,7 +832,33 @@ public:
       }
     }
 
-    // dense matrices for offline studies (SpectrumDiagnosticsFile): S and M, row by row
+    // structure part V: interface load g -> interface structure velocity c_v K^{-1} L_s g
+    // (S = I - F V with the fluid part F; offline test of the symmetry of V M^{-1} and of F)
+    dealii::FullMatrix<double> Vs(spectrum_file.empty() ? 0 : n, spectrum_file.empty() ? 0 : n);
+    if(not spectrum_file.empty())
+    {
+      VectorType load, y, v;
+      structure->pde_operator->initialize_dof_vector(load);
+      structure->pde_operator->initialize_dof_vector(y);
+      initialize_vector(v);
+      for(unsigned int k = 0; k < n; ++k)
+      {
+        e = 0.0;
+        for(auto const & [local, position] : owned_positions)
+          if(position == k)
+            e.local_element(local) = 1.0;
+        apply_L_s(load, e);
+        solve_structure(y, load);
+        y *= velocity_factor();
+        v = y;
+        v.scale(structure_space.mask);
+        dealii::Vector<double> const v_col = gather(v);
+        for(unsigned int i = 0; i < n; ++i)
+          Vs(i, k) = v_col[i];
+      }
+    }
+
+    // dense matrices for offline studies (SpectrumDiagnosticsFile): S, M and V, row by row
     if(not spectrum_file.empty() and dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0)
     {
       std::ostringstream name;
@@ -833,12 +866,46 @@ public:
       std::ofstream file(name.str());
       file << std::setprecision(17) << std::scientific << "# t = " << time << " n = " << n
            << " dt = " << fluid->time_integrator->get_time_step_size() << "\n";
-      for(auto const * A : {&S, &M})
+      for(auto const * A : {&S, &M, &Vs})
         for(unsigned int i = 0; i < n; ++i)
         {
           for(unsigned int j = 0; j < n; ++j)
             file << (*A)(i, j) << (j + 1 < n ? " " : "\n");
         }
+    }
+    // support points and components of the dense dofs: <file>_<count>_xy.txt, one row per dof
+    if(not spectrum_file.empty())
+    {
+      std::vector<dealii::Vector<double>> columns;
+      for(unsigned int c = 0; c <= dim; ++c)
+      {
+        // c < dim: coordinate x_c of the support point; c = dim: vector component of the dof
+        dealii::FunctionFromFunctionObjects<dim, Number>               function(dim);
+        std::vector<std::function<Number(dealii::Point<dim> const &)>> parts(dim);
+        for(unsigned int d = 0; d < dim; ++d)
+          parts[d] = [c, d](dealii::Point<dim> const & x) {
+            return Number(c < dim ? x[c] : double(d));
+          };
+        function.set_function_values(parts);
+        VectorType coordinate;
+        structure->pde_operator->initialize_dof_vector(coordinate);
+        dealii::VectorTools::interpolate(*structure->mapping,
+                                         structure->pde_operator->get_dof_handler(),
+                                         function,
+                                         coordinate);
+        columns.push_back(gather(coordinate));
+      }
+      if(dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0)
+      {
+        std::ostringstream name;
+        name << spectrum_file << "_" << std::setw(6) << std::setfill('0') << spectrum_count
+             << "_xy.txt";
+        std::ofstream file(name.str());
+        file << std::setprecision(10) << std::scientific;
+        for(unsigned int i = 0; i < n; ++i)
+          for(unsigned int c = 0; c <= dim; ++c)
+            file << columns[c][i] << (c < dim ? " " : "\n");
+      }
     }
     ++spectrum_count;
 
@@ -1094,6 +1161,7 @@ public:
   begin_time_step()
   {
     ++coarse_steps_since_build;
+    mortar_cache.clear();
     evaluations_in_step   = 0;
     prediction_valid      = false;
     cold_initial_residual = 0.0;
@@ -1175,7 +1243,7 @@ public:
     dst = src;
     if(y.l2_norm() > 0.0)
     {
-      structure_to_fluid->update_data(y);
+      set_fluid_dirichlet_data(y);
       std::shared_ptr<Container> const dg = perturbation_data();
       BlockVectorType                  rhs_fluid, sol_fluid;
       operator_coupled->initialize_block_vector_velocity_pressure(rhs_fluid);
@@ -1833,7 +1901,7 @@ public:
     randomize(y);
     y.scale(structure_space.mask);
     y *= std::max<double>(native_velocity.l2_norm(), 1.e-4) / std::max<double>(y.l2_norm(), 1.e-30);
-    structure_to_fluid->update_data(y);
+    set_fluid_dirichlet_data(y);
     Container const dc = *fluid_neumann;
     pcout << "  native diagnostics: |v_s| = " << native_velocity.l2_norm()
           << ", |y| = " << y.l2_norm() << ", |dc| = " << std::sqrt(container_dot(dc, dc))
@@ -1942,7 +2010,7 @@ public:
       structure->pde_operator->initialize_dof_vector(yy);
       structure->pde_operator->initialize_dof_vector(ETc);
       randomize(yy);
-      structure_to_fluid->update_data(yy);
+      set_fluid_dirichlet_data(yy);
       Container const Ey = *fluid_neumann;
       Container       c  = native_base_data;
       for(auto const qi : c.get_quad_indices())
@@ -1951,7 +2019,7 @@ public:
             const_cast<typename Container::data_type &>(c.get_array_solution(qi)[i])[d] =
               std::sin(1.0 + 7.0 * i + 3.0 * d + 11.0 * qi);
       *fluid_neumann = c;
-      structure_to_fluid->add_transpose(ETc);
+      fluid_dirichlet_data_transpose(ETc);
       double const a = container_dot(Ey, c), b = yy * ETc;
       pcout << "  transpose test E_f:            " << a << ", " << b
             << ", rel. diff = " << std::abs(a - b) / std::abs(a) << std::endl;
@@ -2256,6 +2324,7 @@ private:
     if(area_ratio_from_state)
       geometry_displacement = d;
     setup_trace_space(fluid_space);
+    mortar_cache.clear();
     tangent_pool.fresh = false;
     adjoint_pool.fresh = false;
   }
@@ -2277,11 +2346,273 @@ private:
                                                fluid->time_integrator->get_velocity_np(),
                                                fluid->time_integrator->get_pressure_np());
     stress *= -1.0;
-    fluid_to_structure->update_data(stress);
     VectorType rhs;
     initialize_vector(rhs);
-    integrate_container(structure_space, rhs, *fluid_at_structure, false);
+    traction_load(rhs, stress);
     solve_mass(structure_space, dst, rhs);
+  }
+
+  /*
+   * Structure load of a fluid stress field (fluid velocity vector, interpolate_stress_bc):
+   * rhs_i = int t . psi_i, either at the structure quadrature points (P_f: evaluation of t there)
+   * or, TractionTransfer::Variational, on the fluid faces with the structure shape functions
+   * evaluated at the fluid points: rhs = E_f^T W J t, the transpose of the velocity transfer E_f.
+   */
+  void
+  traction_load(VectorType & rhs, VectorType const & stress) const
+  {
+    if(traction_transfer != TractionTransfer::Evaluation)
+    {
+      setup_traction_coupling();
+      fill_weighted_trace(traction_space, *traction_container, stress, false);
+      if(mortar())
+        mortar_project_transpose(*traction_container);
+      rhs = 0.0;
+      traction_coupling->add_transpose(rhs);
+      rhs.scale(structure_space.mask);
+    }
+    else
+    {
+      fluid_to_structure->update_data(stress);
+      integrate_container(structure_space, rhs, *fluid_at_structure, false);
+    }
+  }
+
+  // transpose of traction_load: stress_dual = (rhs map)^T w (w a structure vector)
+  void
+  traction_load_transpose(VectorType & stress_dual, VectorType const & w) const
+  {
+    if(traction_transfer != TractionTransfer::Evaluation)
+    {
+      setup_traction_coupling();
+      VectorType w_masked(w);
+      w_masked.scale(structure_space.mask);
+      traction_coupling->update_data(w_masked);
+      if(mortar())
+        mortar_project(*traction_container);
+      integrate_container(traction_space, stress_dual, *traction_container, false);
+    }
+    else
+    {
+      fill_weighted_trace(structure_space, *fluid_at_structure, w, false);
+      stress_dual = 0.0;
+      fluid_to_structure->add_transpose(stress_dual);
+    }
+  }
+
+  // second coupling structure -> fluid points with its own container (the Dirichlet data of the
+  // fluid stay untouched), created on first use
+  void
+  setup_traction_coupling() const
+  {
+    if(traction_coupling)
+      return;
+    // the standard rule of the fluid faces, with which the Dirichlet data enter the fluid
+    // (another rule breaks the symmetry; with the over-integration rule the coupling diverged)
+    traction_space               = fluid_space;
+    traction_container           = std::make_shared<Container>(*fluid_neumann);
+    auto const & tria            = structure->pde_operator->get_dof_handler().get_triangulation();
+    auto const   marked_vertices = get_marked_vertices_via_boundary_ids(tria, structure_space.ids);
+    traction_coupling            = std::make_shared<InterfaceCoupling<1, dim, Number>>();
+    traction_coupling->setup(traction_container,
+                             structure->pde_operator->get_dof_handler(),
+                             *structure->mapping,
+                             marked_vertices,
+                             coupling_tolerance);
+  }
+
+  bool
+  mortar() const
+  {
+    return traction_transfer == TractionTransfer::Mortar;
+  }
+
+  // Dirichlet data of the fluid from a structure velocity: E_f y at the fluid quadrature points,
+  // TractionTransfer::Mortar: Pi_f E_f y
+  void
+  set_fluid_dirichlet_data(VectorType const & y) const
+  {
+    structure_to_fluid->update_data(y);
+    if(mortar())
+      mortar_project(*fluid_neumann);
+  }
+
+  // transpose of set_fluid_dirichlet_data: the dual values in the fluid container are consumed
+  void
+  fluid_dirichlet_data_transpose(VectorType & dst) const
+  {
+    if(mortar())
+      mortar_project_transpose(*fluid_neumann);
+    structure_to_fluid->add_transpose(dst);
+  }
+
+  /*
+   * Face-wise L2 projection onto the trace space Q_k of the fluid faces (k the velocity degree):
+   * the values at the over-integration points are projected, c = G^{-1} B_o^T W_o f_o with
+   * G = B_o^T W_o B_o (tensor Legendre basis B in the reference coordinates of the face, W_o the
+   * JxW of the over-integration rule), and the projection is written at every quadrature index of
+   * the container, f_i = B_i c. The reference coordinates of the interior side of a boundary face
+   * are those of all rules of the face, and Q_k in reference coordinates is the trace space of the
+   * DG velocity.
+   */
+  struct MortarFace
+  {
+    unsigned int               face;
+    unsigned int               lane;
+    dealii::FullMatrix<double> R; // G^{-1} B_o^T W_o (n_b x n_o)
+  };
+
+  void
+  setup_mortar_basis() const
+  {
+    if(not mortar_basis.empty())
+      return;
+    auto const &       matrix_free = *fluid_space.matrix_free;
+    unsigned int const k           = fluid_degree;
+    unsigned int const n_b         = dealii::Utilities::pow(k + 1, dim - 1);
+    // Legendre polynomials on [0,1]
+    auto const legendre = [](unsigned int const n, double const x) {
+      double const t  = 2.0 * x - 1.0;
+      double       p0 = 1.0, p1 = t;
+      if(n == 0)
+        return p0;
+      for(unsigned int j = 1; j < n; ++j)
+      {
+        double const p2 = ((2.0 * j + 1.0) * t * p1 - j * p0) / (j + 1.0);
+        p0              = p1;
+        p1              = p2;
+      }
+      return p1;
+    };
+    for(auto const qi : fluid_neumann->get_quad_indices())
+    {
+      auto const &               quad = matrix_free.get_face_quadrature(qi);
+      dealii::FullMatrix<double> B(quad.size(), n_b);
+      for(unsigned int q = 0; q < quad.size(); ++q)
+        for(unsigned int b = 0; b < n_b; ++b)
+        {
+          unsigned int index = b;
+          double       value = 1.0;
+          for(unsigned int d = 0; d < dim - 1; ++d)
+          {
+            value *= legendre(index % (k + 1), quad.point(q)[d]);
+            index /= (k + 1);
+          }
+          B(q, b) = value;
+        }
+      mortar_basis[qi] = B;
+    }
+  }
+
+  // R = G^{-1} B_o^T W_o of all interface faces and lanes at the current geometry (cached; the
+  // cache is cleared whenever the fluid geometry changes)
+  std::vector<MortarFace> const &
+  mortar_operators() const
+  {
+    if(not mortar_cache.empty())
+      return mortar_cache;
+    setup_mortar_basis();
+    auto const &       matrix_free = *fluid_space.matrix_free;
+    unsigned int const quad_over   = fluid->pde_operator->get_quad_index_velocity_overintegration();
+    auto const &       Bo          = mortar_basis.at(quad_over);
+    unsigned int const n_o = Bo.m(), n_b = Bo.n();
+
+    std::vector<MortarFace> result;
+    Integrator              phi(matrix_free, true, fluid_space.dof_index, quad_over);
+    for(unsigned int face = fluid_space.faces_begin(); face < fluid_space.faces_end(); ++face)
+    {
+      if(not fluid_space.contains(face))
+        continue;
+      phi.reinit(face);
+      unsigned int const n_lanes = matrix_free.n_active_entries_per_face_batch(face);
+      for(unsigned int v = 0; v < n_lanes; ++v)
+      {
+        dealii::FullMatrix<double> BtW(n_b, n_o), G(n_b, n_b);
+        for(unsigned int q = 0; q < n_o; ++q)
+          for(unsigned int b = 0; b < n_b; ++b)
+            BtW(b, q) = Bo(q, b) * phi.JxW(q)[v];
+        BtW.mmult(G, Bo);
+        G.gauss_jordan();
+        MortarFace m{face, v, dealii::FullMatrix<double>(n_b, n_o)};
+        G.mmult(m.R, BtW);
+        result.push_back(std::move(m));
+      }
+    }
+    mortar_cache = std::move(result);
+    return mortar_cache;
+  }
+
+  // container: values at the over-integration points -> projection at all quadrature indices
+  void
+  mortar_project(Container & container) const
+  {
+    unsigned int const quad_over = fluid->pde_operator->get_quad_index_velocity_overintegration();
+    for(auto const & m : mortar_operators())
+    {
+      unsigned int const                          n_b = m.R.m(), n_o = m.R.n();
+      std::vector<dealii::Tensor<1, dim, double>> c(n_b);
+      for(unsigned int q = 0; q < n_o; ++q)
+      {
+        dealii::Tensor<1, dim, double> const f = container.get_data(quad_over, m.face, q, m.lane);
+        for(unsigned int b = 0; b < n_b; ++b)
+          c[b] += m.R(b, q) * f;
+      }
+      for(auto const qi : container.get_quad_indices())
+      {
+        auto const & B = mortar_basis.at(qi);
+        for(unsigned int q = 0; q < B.m(); ++q)
+        {
+          dealii::Tensor<1, dim, double> value;
+          for(unsigned int b = 0; b < n_b; ++b)
+            value += B(q, b) * c[b];
+          container.set_data(qi, m.face, q, m.lane, value);
+        }
+      }
+    }
+    // padding lanes of incomplete face batches: zero (exact transpose)
+    auto const & matrix_free = *fluid_space.matrix_free;
+    for(unsigned int face = fluid_space.faces_begin(); face < fluid_space.faces_end(); ++face)
+      if(fluid_space.contains(face))
+        for(unsigned int v = matrix_free.n_active_entries_per_face_batch(face);
+            v < dealii::VectorizedArray<Number>::size();
+            ++v)
+          for(auto const qi : container.get_quad_indices())
+            for(unsigned int q = 0; q < mortar_basis.at(qi).m(); ++q)
+              container.set_data(qi, face, q, v, dealii::Tensor<1, dim, double>());
+  }
+
+  // transpose: dual values at all quadrature indices -> dual values at the over-integration
+  // points (all other indices zero)
+  void
+  mortar_project_transpose(Container & container) const
+  {
+    unsigned int const quad_over = fluid->pde_operator->get_quad_index_velocity_overintegration();
+    auto const &       operators = mortar_operators();
+    std::vector<std::vector<dealii::Tensor<1, dim, double>>> dual_over;
+    for(auto const & m : operators)
+    {
+      unsigned int const                          n_b = m.R.m(), n_o = m.R.n();
+      std::vector<dealii::Tensor<1, dim, double>> c(n_b);
+      for(auto const qi : container.get_quad_indices())
+      {
+        auto const & B = mortar_basis.at(qi);
+        for(unsigned int q = 0; q < B.m(); ++q)
+        {
+          dealii::Tensor<1, dim, double> const d = container.get_data(qi, m.face, q, m.lane);
+          for(unsigned int b = 0; b < n_b; ++b)
+            c[b] += B(q, b) * d;
+        }
+      }
+      std::vector<dealii::Tensor<1, dim, double>> f(n_o);
+      for(unsigned int q = 0; q < n_o; ++q)
+        for(unsigned int b = 0; b < n_b; ++b)
+          f[q] += m.R(b, q) * c[b];
+      dual_over.push_back(std::move(f));
+    }
+    container.set_zero();
+    for(unsigned int i = 0; i < operators.size(); ++i)
+      for(unsigned int q = 0; q < dual_over[i].size(); ++q)
+        container.set_data(quad_over, operators[i].face, q, operators[i].lane, dual_over[i][q]);
   }
 
   // absolute tolerances of the projection-type fluid solvers: the accuracy of the cold solve of
@@ -2305,7 +2636,7 @@ private:
                         VectorType const & v,
                         bool const         extrapolate = true) const
   {
-    structure_to_fluid->update_data(v);
+    set_fluid_dirichlet_data(v);
     fluid->time_integrator->advance_one_timestep_partitioned_solve(extrapolate, true, true);
     native_fluid_traction(traction);
   }
@@ -2483,7 +2814,7 @@ private:
     {
       // dT = Pi_s P_f (-I_sigma(A^{-1} D E_f y))
       dealii::Timer timer_sub;
-      structure_to_fluid->update_data(y);
+      set_fluid_dirichlet_data(y);
       // Dirichlet data of the perturbation (enter the flux traction directly)
       std::shared_ptr<Container> const dg = perturbation_data();
       time_tangent_parts[0] += timer_sub.wall_time();
@@ -2611,11 +2942,10 @@ private:
   {
     AssertThrow(operator_coupled.get(),
                 dealii::ExcMessage("The adjoint requires the coupled fluid solver."));
-    // R_T^T src: structure weights -> P_f^T -> (-I_sigma)^T
-    fill_weighted_trace(structure_space, *fluid_at_structure, src, false);
+    // R_T^T src: transpose of the traction transfer, then (-I_sigma)^T
     VectorType stress_dual;
     fluid->pde_operator->initialize_vector_velocity(stress_dual);
-    fluid_to_structure->add_transpose(stress_dual);
+    traction_load_transpose(stress_dual, src);
     stress_dual *= -1.0;
 
     BlockVectorType rhs_fluid, z;
@@ -2641,7 +2971,7 @@ private:
     structure->pde_operator->initialize_dof_vector(load);
     structure->pde_operator->initialize_dof_vector(y);
     initialize_vector(tmp);
-    structure_to_fluid->add_transpose(load);
+    fluid_dirichlet_data_transpose(load);
     *fluid_neumann = native_base_data;
 
     solve_structure(y, load);
@@ -2691,10 +3021,9 @@ private:
     if(dg)
       *fluid_neumann = native_base_data;
     stress *= -1.0;
-    fluid_to_structure->update_data(stress);
     VectorType rhs;
     initialize_vector(rhs);
-    integrate_container(structure_space, rhs, *fluid_at_structure, false);
+    traction_load(rhs, stress);
     solve_mass(structure_space, dst, rhs);
   }
 
@@ -4214,9 +4543,16 @@ private:
 
   std::shared_ptr<InterfaceCoupling<1, dim, Number>> structure_to_fluid;
   std::shared_ptr<InterfaceCoupling<1, dim, Number>> fluid_to_structure;
-  std::shared_ptr<Container>                         fluid_at_structure;
-  std::shared_ptr<Container>                         fluid_neumann;
-  std::shared_ptr<Container>                         structure_load;
+  TractionTransfer                   traction_transfer  = TractionTransfer::Evaluation;
+  double                             coupling_tolerance = 1.e-10;
+  mutable std::shared_ptr<Container> traction_container;
+  mutable TraceSpace                 traction_space;
+  mutable std::map<unsigned int, dealii::FullMatrix<double>> mortar_basis;
+  mutable std::vector<MortarFace>                            mortar_cache;
+  mutable std::shared_ptr<InterfaceCoupling<1, dim, Number>> traction_coupling;
+  std::shared_ptr<Container>                                 fluid_at_structure;
+  std::shared_ptr<Container>                                 fluid_neumann;
+  std::shared_ptr<Container>                                 structure_load;
 
   VectorType geometry_displacement;
   VectorType linearization;
