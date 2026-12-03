@@ -1123,6 +1123,14 @@ public:
     pcout << std::defaultfloat;
   }
 
+  // grid perturbation dx of the (linear) ALE problem for a structure displacement perturbation
+  void
+  set_ale_perturbation(
+    std::function<void(VectorType &, VectorType const &, VectorType const &)> const & function)
+  {
+    ale_perturbation = function;
+  }
+
   // analytic shape derivative of the fluid step (ShapeDerivativeTangent)
   void
   set_shape_derivative(std::shared_ptr<FluidShapeDerivative<dim, Number>> shape)
@@ -2866,25 +2874,71 @@ private:
     AssertThrow(not fluid->pde_operator->get_parameters().ale_formulation or
                   native_extrapolated_velocity.size() > 0,
                 dealii::ExcMessage("Shape tangent: no penalty velocity."));
-    VectorType const & d0 = linearization_displacement;
-    VectorType         x0(fluid->ale_mapping->get_displacement());
-    double const       dd_max = dd.linfty_norm();
     initialize_vector(traction_shape);
-    if(dd_max == 0.0)
+    if(dd.linfty_norm() == 0.0)
       return;
-    // the ALE problem is linear (Poisson, linear elasticity): any h; small to keep cells valid
-    double const h = 1.e-4 / dd_max;
-    VectorType   d1(d0);
-    d1.add(h, dd);
-    mesh_update(d1);
-    VectorType dx(fluid->ale_mapping->get_displacement());
-    dx.add(-1.0, x0);
-    dx *= 1.0 / h;
-    restore_geometry(d0);
+    VectorType dx, dX, dW;
+    ale_perturbation(dx, dd, linearization_displacement);
+    shape_derivative->grid_perturbation_from_displacement(dX, dW, dx);
+    if(shape_check_pending)
+    {
+      // the cheap representation against the grid moves
+      VectorType dX_ref, dW_ref;
+      shape_derivative->grid_perturbation_velocity_space(dX_ref, dx);
+      shape_derivative->grid_velocity_perturbation(dW_ref, dx);
+      VectorType dx_ref(fluid->ale_mapping->get_displacement());
+      VectorType d1(linearization_displacement);
+      double const h = 1.e-4 / dd.linfty_norm();
+      d1.add(h, dd);
+      mesh_update(d1);
+      dx_ref.sadd(-1.0 / h, 1.0 / h, fluid->ale_mapping->get_displacement());
+      restore_geometry(linearization_displacement);
+      double const ndx = dx_ref.l2_norm();
+      dx_ref.add(-1.0, dx);
+      double const nX = dX_ref.l2_norm(), nW = dW_ref.l2_norm();
+      dX_ref.add(-1.0, dX);
+      dW_ref.add(-1.0, dW);
+      dealii::ConditionalOStream pc(std::cout,
+                                    dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0);
+      pc << "  grid perturbation: ALE solve vs. mesh update rel. diff " << dx_ref.l2_norm() / ndx
+         << ", dX " << dX_ref.l2_norm() / nX << ", dW " << dW_ref.l2_norm() / nW << std::endl;
 
-    VectorType dX, dW;
-    shape_derivative->grid_perturbation_velocity_space(dX, dx);
-    shape_derivative->grid_velocity_perturbation(dW, dx);
+      // timings of the parts (5 repetitions) against one fluid solve of the tangent
+      auto const state = shape_derivative->current_step_state(shape_fluid_velocity,
+                                                              shape_fluid_pressure,
+                                                              native_extrapolated_velocity);
+      dealii::Timer   timer;
+      VectorType      tmp_dx, tmp_X, tmp_W, tmp_s;
+      BlockVectorType r, sol;
+      operator_coupled->initialize_block_vector_velocity_pressure(r);
+      operator_coupled->initialize_block_vector_velocity_pressure(sol);
+      std::array<double, 5> t{};
+      for(unsigned int k = 0; k < 5; ++k)
+      {
+        timer.restart();
+        ale_perturbation(tmp_dx, dd, linearization_displacement);
+        t[0] += timer.wall_time() / 5;
+        timer.restart();
+        shape_derivative->grid_perturbation_from_displacement(tmp_X, tmp_W, tmp_dx);
+        t[1] += timer.wall_time() / 5;
+        timer.restart();
+        shape_derivative->residual_derivative(r.block(0), r.block(1), state, tmp_X, tmp_W);
+        t[2] += timer.wall_time() / 5;
+        timer.restart();
+        shape_derivative->traction_derivative(tmp_s,
+                                              shape_fluid_velocity,
+                                              shape_fluid_pressure,
+                                              native_extrapolated_velocity,
+                                              tmp_X);
+        t[3] += timer.wall_time() / 5;
+      }
+      timer.restart();
+      solve_fluid(sol, r);
+      t[4] = timer.wall_time();
+      pc << "  shape tangent timings: ALE solve " << t[0] << " s, grid representation " << t[1]
+         << " s, residual derivative " << t[2] << " s, traction derivative " << t[3]
+         << " s; one fluid solve " << t[4] << " s" << std::endl;
+    }
 
     auto const state = shape_derivative->current_step_state(shape_fluid_velocity,
                                                             shape_fluid_pressure,
@@ -4763,6 +4817,7 @@ private:
   std::deque<FluidPairSet>                                   fluid_history;
   double                                  tangent_difference_tolerance_factor = 1.0;
   std::function<void(VectorType const &)> mesh_update;
+  std::function<void(VectorType &, VectorType const &, VectorType const &)> ale_perturbation;
 
   MPI_Comm const mpi_comm;
 

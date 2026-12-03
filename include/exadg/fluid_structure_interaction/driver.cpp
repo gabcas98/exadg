@@ -738,6 +738,22 @@ Driver<dim, Number>::setup_optimal_control()
     oc_problem->set_displacement_criterion(parameters.abs_tol, parameters.rel_tol);
   oc_problem->set_mesh_update(
     [this](VectorType const & displacement) { solve_subproblem_ale(displacement); });
+  // grid perturbation of the linear ALE problem for a structure displacement perturbation dd
+  // (boundary data dd minus zero data, the grid is not moved); the data of d0 are restored
+  oc_problem->set_ale_perturbation(
+    [this](VectorType & dx, VectorType const & dd, VectorType const & d0) {
+      double const time = fluid->time_integrator->get_next_time();
+      VectorType   rhs, rhs0, zero(dd);
+      zero = 0.0;
+      // the Dirichlet values are imposed in the solve from the current data: data dd last
+      coupling_structure_to_ale(zero);
+      fluid->ale_mapping->compute_linear_rhs(rhs0, time);
+      coupling_structure_to_ale(dd);
+      fluid->ale_mapping->compute_linear_rhs(rhs, time);
+      rhs.add(-1.0, rhs0);
+      fluid->ale_mapping->solve_linear_system(dx, rhs, time);
+      coupling_structure_to_ale(d0);
+    });
   if(oc_parameters.shape_derivative_tangent)
     oc_problem->set_shape_derivative(std::make_shared<OptimalControl::FluidShapeDerivative<dim, Number>>(
       fluid, application->fluid->get_boundary_descriptor(), mpi_comm));

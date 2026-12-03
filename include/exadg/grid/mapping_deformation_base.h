@@ -130,6 +130,44 @@ public:
                                              get_displacement_dof_handler());
   }
 
+  /**
+   * Grid coordinates (in the space of dof_handler, see fill_grid_coordinates_vector()) of the grid
+   * with the given displacement, without changing this mapping. Affine in the displacement.
+   */
+  void
+  fill_grid_coordinates_of_displacement(VectorType &                    grid_coordinates,
+                                        VectorType const &              displacement,
+                                        dealii::DoFHandler<dim> const & dof_handler) const
+  {
+    MappingDoFVector<dim, Number> mapping(this->get_mapping_q_cache()->get_degree());
+    mapping.initialize_mapping_from_dof_vector(mapping_undeformed,
+                                               displacement,
+                                               get_displacement_dof_handler());
+    mapping.fill_grid_coordinates_vector(grid_coordinates, dof_handler);
+  }
+
+  /**
+   * Linear grid-deformation problems (shape derivatives): right-hand side with the current
+   * boundary data, and the solution of the linear system for a given right-hand side. The grid is
+   * not changed.
+   */
+  virtual void
+  compute_linear_rhs(VectorType & rhs, double const time) const
+  {
+    (void)rhs;
+    (void)time;
+    AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
+  }
+
+  virtual void
+  solve_linear_system(VectorType & solution, VectorType const & rhs, double const time) const
+  {
+    (void)solution;
+    (void)rhs;
+    (void)time;
+    AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
+  }
+
 protected:
   /**
    * mapping describing undeformed reference state

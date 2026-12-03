@@ -691,6 +691,32 @@ public:
   }
 
   /*
+   * Grid perturbation dx (displacement space of the ALE problem) represented in the fluid velocity
+   * space without moving the grid: dX = x(dx) - x(0) with the grid coordinates of a temporary
+   * mapping (affine in the displacement), and the grid velocity dW = gamma_0/dt dX.
+   */
+  void
+  grid_perturbation_from_displacement(VectorType & dX, VectorType & dW, VectorType const & dx) const
+  {
+    auto const & dof_handler_u = fluid->pde_operator->get_dof_handler_u();
+    VectorType   zero(dx);
+    zero = 0.0;
+    // vectors with the partitioner of the MatrixFree object (as the grid coordinates of ALE)
+    if(grid_coordinates_zero.size() == 0)
+    {
+      fluid->pde_operator->initialize_vector_velocity(grid_coordinates_zero);
+      fluid->ale_mapping->fill_grid_coordinates_of_displacement(grid_coordinates_zero,
+                                                                zero,
+                                                                dof_handler_u);
+    }
+    fluid->pde_operator->initialize_vector_velocity(dX);
+    fluid->ale_mapping->fill_grid_coordinates_of_displacement(dX, dx, dof_handler_u);
+    dX.add(-1.0, grid_coordinates_zero);
+    dW = dX;
+    dW *= fluid->time_integrator->get_scaling_factor_time_derivative_term();
+  }
+
+  /*
    * State of the coupled fluid step (BDFCoupledSolution, explicit convective term) at which the
    * residual is differentiated:
    *   R_u = gamma_0/dt M u + V(u) + D_pen(u) + C_pen(u) + G(p) - M sum_i alpha_i/dt u_i
@@ -1799,6 +1825,7 @@ private:
   std::shared_ptr<SolverFluid<dim, Number>>             fluid;
   std::shared_ptr<IncNS::BoundaryDescriptor<dim> const> bc;
   mutable double                                        kink_tolerance = 1.e-12;
+  mutable VectorType                                    grid_coordinates_zero;
   mutable bool                                          interface_upwind_mean = false;
   MPI_Comm                                              mpi_comm;
   dealii::ConditionalOStream                            pcout;

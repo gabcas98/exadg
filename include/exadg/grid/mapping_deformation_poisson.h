@@ -141,6 +141,20 @@ public:
   }
 
   void
+  compute_linear_rhs(VectorType & rhs, double const time) const override
+  {
+    pde_operator->initialize_dof_vector(rhs);
+    pde_operator->rhs(rhs, time);
+  }
+
+  void
+  solve_linear_system(VectorType & solution, VectorType const & rhs, double const time) const override
+  {
+    pde_operator->initialize_dof_vector(solution);
+    pde_operator->solve(solution, rhs, time);
+  }
+
+  void
   print_iterations() const override
   {
     std::vector<std::string> names;

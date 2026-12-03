@@ -176,6 +176,24 @@ public:
   }
 
   void
+  compute_linear_rhs(VectorType & rhs, double const time) const override
+  {
+    AssertThrow(not param.large_deformation,
+                dealii::ExcMessage("Linear grid-deformation problem required."));
+    pde_operator->initialize_dof_vector(rhs);
+    pde_operator->rhs(rhs, time);
+  }
+
+  void
+  solve_linear_system(VectorType & solution, VectorType const & rhs, double const time) const override
+  {
+    AssertThrow(not param.large_deformation,
+                dealii::ExcMessage("Linear grid-deformation problem required."));
+    pde_operator->initialize_dof_vector(solution);
+    pde_operator->solve_linear(solution, rhs, 0.0, 0.0, time, false);
+  }
+
+  void
   print_iterations() const override
   {
     std::vector<std::string> names;
