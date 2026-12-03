@@ -294,6 +294,7 @@ public:
     qn_initial_relaxation         = param.qn_initial_relaxation;
     tangent_difference            = param.tangent_difference;
     native_tangent_step           = param.native_tangent_step;
+    full_state_tangent_step       = param.full_state_tangent_step;
     area_ratio_from_state         = param.area_ratio_from_state;
     surrogate_diagnostics_enabled = param.surrogate_diagnostics;
     tangent_initial_guess         = param.tangent_initial_guess;
@@ -572,6 +573,9 @@ public:
     VectorType velocity;
     VectorType traction;
     Container  base_data;
+    VectorType control;      // FullState tangent
+    VectorType mismatch;     // FullState tangent
+    VectorType displacement; // FullState tangent with GeometryInState: geometry of the point
   };
 
   Linearization
@@ -584,6 +588,12 @@ public:
       data.velocity  = native_velocity;
       data.traction  = native_traction;
       data.base_data = native_base_data;
+      if(tangent_difference == TangentDifference::FullState)
+      {
+        data.control      = linearization_control;
+        data.mismatch     = linearization_mismatch;
+        data.displacement = linearization_displacement;
+      }
     }
     return data;
   }
@@ -597,6 +607,13 @@ public:
       native_velocity  = data.velocity;
       native_traction  = data.traction;
       native_base_data = data.base_data;
+      if(tangent_difference == TangentDifference::FullState)
+      {
+        linearization_control      = data.control;
+        linearization_mismatch     = data.mismatch;
+        linearization_displacement = data.displacement;
+        restore_geometry(linearization_displacement);
+      }
     }
   }
 
@@ -2785,6 +2802,64 @@ private:
     m = g;
     m.add(-1.0, traction);
     m.scale(structure_space.mask);
+
+    if(tangent_difference == TangentDifference::FullState)
+    {
+      linearization_control      = g;
+      linearization_mismatch     = m;
+      linearization_displacement = structure->time_integrator->get_displacement_np();
+    }
+  }
+
+  /*
+   * TangentDifference::FullState: S v = (m(g + h v) - m(g)) / h with a complete state evaluation
+   * (structure, mesh motion with GeometryInState, fluid), h = FullStateTangentStep max(|g|,|v|)/|v|.
+   * Contains every dependence of m on g, in particular the shape derivative of the implicit
+   * geometry. The state of the single-field solvers is left at g + h v (as by the difference
+   * quotients of the fluid step); the linearization point and the geometry are restored.
+   */
+  void
+  apply_S_full_state(VectorType & dst, VectorType const & src) const
+  {
+    double const src_norm = src.l2_norm();
+    if(src_norm == 0.0)
+    {
+      dst = 0.0;
+      return;
+    }
+    double const h =
+      full_state_tangent_step * std::max<double>(linearization_control.l2_norm(), src_norm) /
+      src_norm;
+    VectorType g_eps(linearization_control), m_eps;
+    g_eps.add(h, src);
+    initialize_vector(m_eps);
+
+    auto &              self  = const_cast<InterfaceProblem &>(*this);
+    Linearization const saved = get_linearization();
+    self.evaluate_native(m_eps, g_eps);
+    self.set_linearization(saved);
+
+    dst = m_eps;
+    dst.add(-1.0, linearization_mismatch);
+    dst *= 1.0 / h;
+    ++full_state_tangents;
+    ++native_fluid_solves;
+  }
+
+  // fluid mesh (GeometryInState) at the given structure displacement
+  void
+  restore_geometry(VectorType const & displacement) const
+  {
+    if(not geometry_in_state or displacement.size() == 0)
+      return;
+    auto & self = const_cast<InterfaceProblem &>(*this);
+    mesh_update(displacement);
+    if(area_ratio_from_state)
+      self.geometry_displacement = displacement;
+    setup_trace_space(self.fluid_space);
+    mortar_cache.clear();
+    tangent_pool.fresh = false;
+    adjoint_pool.fresh = false;
   }
 
   /*
@@ -2794,6 +2869,11 @@ private:
   void
   apply_S_native(VectorType & dst, VectorType const & src) const
   {
+    if(tangent_difference == TangentDifference::FullState)
+    {
+      apply_S_full_state(dst, src);
+      return;
+    }
     AssertThrow(operator_coupled.get() or tangent_difference != TangentDifference::Analytic,
                 dealii::ExcMessage("The analytic tangent requires the coupled fluid solver."));
     dealii::Timer timer_total, timer_part;
@@ -2940,6 +3020,8 @@ private:
   void
   apply_S_adjoint_native(VectorType & dst, VectorType const & src) const
   {
+    AssertThrow(tangent_difference != TangentDifference::FullState,
+                dealii::ExcMessage("NativeTangentDifference = FullState has no adjoint."));
     AssertThrow(operator_coupled.get(),
                 dealii::ExcMessage("The adjoint requires the coupled fluid solver."));
     // R_T^T src: transpose of the traction transfer, then (-I_sigma)^T
@@ -4523,6 +4605,12 @@ private:
   bool                   geometry_in_state             = false;
   TangentDifference      tangent_difference            = TangentDifference::Analytic;
   double                 native_tangent_step           = 1.e-2;
+  double                 full_state_tangent_step       = 1.e-4;
+  // FullState tangent: control, mismatch and structure displacement of the linearization point
+  VectorType               linearization_control;
+  VectorType               linearization_mismatch;
+  VectorType               linearization_displacement;
+  mutable unsigned long long full_state_tangents = 0;
   bool                   area_ratio_from_state         = true;
   bool                   surrogate_diagnostics_enabled = false;
   mutable bool           recording_fluid_pairs         = true;

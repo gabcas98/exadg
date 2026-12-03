@@ -28,6 +28,7 @@
 #include <exadg/fluid_structure_interaction/optimal_control/interface_problem.h>
 #include <exadg/fluid_structure_interaction/optimal_control/optimizers.h>
 #include <exadg/fluid_structure_interaction/optimal_control/parameters.h>
+#include <exadg/fluid_structure_interaction/optimal_control/shape_derivative.h>
 #include <exadg/fluid_structure_interaction/single_field_solvers/fluid.h>
 #include <exadg/fluid_structure_interaction/single_field_solvers/structure.h>
 #include <exadg/fluid_structure_interaction/user_interface/application_base.h>

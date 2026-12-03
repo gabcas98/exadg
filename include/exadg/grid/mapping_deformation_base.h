@@ -99,11 +99,45 @@ public:
     AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
   }
 
+  /**
+   * Displacement dof vector of the grid deformation and the dealii::DoFHandler it belongs to
+   * (shape derivatives: the grid is moved by a given displacement without solving the
+   * grid-deformation problem).
+   */
+  virtual VectorType const &
+  get_displacement() const
+  {
+    AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
+    return dummy;
+  }
+
+  virtual dealii::DoFHandler<dim> const &
+  get_displacement_dof_handler() const
+  {
+    AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
+    return *static_cast<dealii::DoFHandler<dim> const *>(nullptr);
+  }
+
+  /**
+   * Moves the grid by the given displacement (no solve). The displacement of the
+   * grid-deformation problem itself is not changed, so that update() continues from it.
+   */
+  void
+  set_grid_displacement(VectorType const & displacement)
+  {
+    this->initialize_mapping_from_dof_vector(mapping_undeformed,
+                                             displacement,
+                                             get_displacement_dof_handler());
+  }
+
 protected:
   /**
    * mapping describing undeformed reference state
    */
   std::shared_ptr<dealii::Mapping<dim> const> mapping_undeformed;
+
+private:
+  VectorType dummy;
 };
 
 } // namespace ExaDG

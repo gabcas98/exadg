@@ -163,6 +163,18 @@ public:
   /**
    * Prints information on iteration counts.
    */
+  VectorType const &
+  get_displacement() const override
+  {
+    return displacement;
+  }
+
+  dealii::DoFHandler<dim> const &
+  get_displacement_dof_handler() const override
+  {
+    return pde_operator->get_dof_handler();
+  }
+
   void
   print_iterations() const override
   {

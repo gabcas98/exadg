@@ -852,7 +852,8 @@ Driver<dim, Number>::solve_optimal_control() const
   structure->pde_operator->initialize_dof_vector(displacement_geometry);
   structure->pde_operator->initialize_dof_vector(displacement_previous);
 
-  bool verify = oc_parameters.verify_derivatives;
+  bool verify       = oc_parameters.verify_derivatives;
+  bool verify_shape = oc_parameters.shape_derivative_diagnostics;
 
   while(not fluid->time_integrator->finished())
   {
@@ -919,6 +920,14 @@ Driver<dim, Number>::solve_optimal_control() const
     {
       solve_subproblem_ale(displacement_geometry);
       oc_problem->set_geometry(displacement_geometry);
+
+      if(verify_shape)
+      {
+        OptimalControl::FluidShapeDerivative<dim, Number> shape(
+          fluid, application->fluid->get_boundary_descriptor(), mpi_comm);
+        shape.verify();
+        verify_shape = false;
+      }
 
       if(verify)
       {

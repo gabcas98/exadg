@@ -77,7 +77,11 @@ enum class TangentDifference
 {
   Analytic, // linearised boundary terms and one linear fluid solve, consistent with the adjoint
   Central,  // exact for the (at most quadratic) fluid step, two fluid solves
-  Forward   // one fluid solve, first-order error in the (small) quadratic part
+  Forward,  // one fluid solve, first-order error in the (small) quadratic part
+  FullState // forward difference of the whole state map m(g) (structure, mesh motion, fluid):
+            // the exact Jacobian including the shape derivative of the implicit geometry, an
+            // implicit convective term and the nonlinearity of the structure; one state per
+            // tangent, no adjoint
 };
 
 /*
@@ -225,6 +229,7 @@ struct Parameters
       model_step_rate_weight(0.1),
       model_step_probe_interval(10),
       native_tangent_step(1.e-2),
+      full_state_tangent_step(1.e-4),
       area_ratio_from_state(false),
       surrogate_diagnostics(false),
       cheap_tangent_diagnostics(false),
@@ -250,6 +255,7 @@ struct Parameters
       extrapolate_control(true),
       control_extrapolation_order(2),
       verify_derivatives(false),
+      shape_derivative_diagnostics(false),
       spectrum_diagnostics_interval(0),
       spectrum_diagnostics_file(""),
       formulation(Formulation::NativeTraction),
@@ -566,6 +572,13 @@ struct Parameters
         dealii::Patterns::Bool(),
         false);
       prm.add_parameter(
+        "FullStateTangentStep",
+        full_state_tangent_step,
+        "NativeTangentDifference FullState: step h of the difference quotient "
+        "(m(g + h v) - m(g)) / h relative to max(|g|, |v|).",
+        dealii::Patterns::Double(0.0),
+        false);
+      prm.add_parameter(
         "NativeTangentStep",
         native_tangent_step,
         "NativeTangentDifference Forward/Central: size of the perturbation of the fluid Dirichlet "
@@ -684,6 +697,12 @@ struct Parameters
                         "in the first time step.",
                         dealii::Patterns::Bool(),
                         false);
+      prm.add_parameter("ShapeDerivativeDiagnostics",
+                        shape_derivative_diagnostics,
+                        "Verify the analytic shape derivatives of the fluid forms against central "
+                        "differences of the operators on the moved grid (first time step).",
+                        dealii::Patterns::Bool(),
+                        false);
       prm.add_parameter("StoppingCriterion",
                         stopping_criterion,
                         "Convergence test: Mismatch (||m||_M with MismatchTolerance, "
@@ -711,7 +730,9 @@ struct Parameters
         "NativeTangentDifference",
         tangent_difference,
         "Fluid tangent for Formulation::NativeTraction: Analytic (consistent with the adjoint), "
-        "Central or Forward finite differences of the fluid step.",
+        "Central or Forward finite differences of the fluid step (frozen geometry), or FullState "
+        "(difference quotient of the whole state map: exact Jacobian incl. the shape derivative of "
+        "GeometryInState, no adjoint).",
         Patterns::Enum<TangentDifference>(),
         false);
       prm.add_parameter("GeometryInState",
@@ -901,6 +922,7 @@ struct Parameters
   double       model_step_rate_weight;
   unsigned int model_step_probe_interval;
   double       native_tangent_step;
+  double       full_state_tangent_step;
   bool         area_ratio_from_state;
   bool         surrogate_diagnostics;
   bool         cheap_tangent_diagnostics;
@@ -930,6 +952,7 @@ struct Parameters
   std::string  spectrum_diagnostics_file;
 
   Formulation       formulation;
+  bool              shape_derivative_diagnostics;
   StoppingCriterion stopping_criterion;
   TractionTransfer  traction_transfer;
   TangentDifference tangent_difference;
