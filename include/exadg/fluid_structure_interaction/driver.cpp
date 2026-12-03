@@ -738,6 +738,9 @@ Driver<dim, Number>::setup_optimal_control()
     oc_problem->set_displacement_criterion(parameters.abs_tol, parameters.rel_tol);
   oc_problem->set_mesh_update(
     [this](VectorType const & displacement) { solve_subproblem_ale(displacement); });
+  if(oc_parameters.shape_derivative_tangent)
+    oc_problem->set_shape_derivative(std::make_shared<OptimalControl::FluidShapeDerivative<dim, Number>>(
+      fluid, application->fluid->get_boundary_descriptor(), mpi_comm));
 
   oc_optimizer =
     std::make_shared<OptimalControl::Optimizer<OptimalControl::InterfaceProblem<dim, Number>>>(
@@ -929,7 +932,8 @@ Driver<dim, Number>::solve_optimal_control() const
         verify_shape = false;
       }
 
-      if(verify)
+      if(verify and
+         fluid->time_integrator->get_time() >= oc_parameters.verify_derivatives_time - 1.e-12)
       {
         oc_optimizer->verify_derivatives(control);
         oc_problem->print_diagnostics(pcout);

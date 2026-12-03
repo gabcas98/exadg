@@ -255,7 +255,9 @@ struct Parameters
       extrapolate_control(true),
       control_extrapolation_order(2),
       verify_derivatives(false),
+      verify_derivatives_time(0.0),
       shape_derivative_diagnostics(false),
+      shape_derivative_tangent(false),
       spectrum_diagnostics_interval(0),
       spectrum_diagnostics_file(""),
       formulation(Formulation::NativeTraction),
@@ -697,10 +699,25 @@ struct Parameters
                         "in the first time step.",
                         dealii::Patterns::Bool(),
                         false);
+      prm.add_parameter("VerifyDerivativesTime",
+                        verify_derivatives_time,
+                        "VerifyDerivatives in the first time step that starts at or after this "
+                        "time.",
+                        dealii::Patterns::Double(0.0),
+                        false);
       prm.add_parameter("ShapeDerivativeDiagnostics",
                         shape_derivative_diagnostics,
                         "Verify the analytic shape derivatives of the fluid forms against central "
                         "differences of the operators on the moved grid (first time step).",
+                        dealii::Patterns::Bool(),
+                        false);
+      prm.add_parameter("ShapeDerivativeTangent",
+                        shape_derivative_tangent,
+                        "NativeTangentDifference Analytic with GeometryInState: add the analytic "
+                        "shape derivative of the fluid step and of the interface traction (the "
+                        "fluid grid follows the structure displacement through the ALE problem) "
+                        "to the tangent (exact Newton). Coupled fluid solver, explicit convective "
+                        "term. The adjoint does not contain it yet.",
                         dealii::Patterns::Bool(),
                         false);
       prm.add_parameter("StoppingCriterion",
@@ -953,6 +970,8 @@ struct Parameters
 
   Formulation       formulation;
   bool              shape_derivative_diagnostics;
+  double            verify_derivatives_time;
+  bool              shape_derivative_tangent;
   StoppingCriterion stopping_criterion;
   TractionTransfer  traction_transfer;
   TangentDifference tangent_difference;

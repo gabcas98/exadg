@@ -34,6 +34,7 @@
 #include <exadg/grid/calculate_characteristic_element_length.h>
 #include <exadg/incompressible_navier_stokes/spatial_discretization/operators/continuity_penalty_operator.h>
 #include <exadg/incompressible_navier_stokes/spatial_discretization/operators/divergence_penalty_operator.h>
+#include <exadg/incompressible_navier_stokes/spatial_discretization/operator_coupled.h>
 #include <exadg/incompressible_navier_stokes/spatial_discretization/operators/viscous_operator.h>
 #include <exadg/incompressible_navier_stokes/spatial_discretization/operators/weak_boundary_conditions.h>
 #include <exadg/operators/interior_penalty_parameter.h>
@@ -116,7 +117,10 @@ public:
     set_grid(fluid->ale_mapping->get_displacement());
   }
 
-  // perturbation dx of the grid represented in the fluid velocity space (grid coordinates)
+  /*
+   * Perturbation dx of the grid represented in the fluid velocity space (grid coordinates, affine
+   * in the displacement: exact). The grid is moved by s dx with a small s (no inverted cells).
+   */
   void
   grid_perturbation_velocity_space(VectorType & dX, VectorType const & dx) const
   {
@@ -124,12 +128,14 @@ public:
     VectorType   x0, x1;
     fluid->pde_operator->initialize_vector_velocity(x0);
     fluid->pde_operator->initialize_vector_velocity(x1);
+    double const s = small_step(dx);
     fluid->ale_mapping->fill_grid_coordinates_vector(x0, dof_handler_u);
-    move(dx, 1.0);
+    move(dx, s);
     fluid->ale_mapping->fill_grid_coordinates_vector(x1, dof_handler_u);
     restore();
     dX = x1;
     dX.add(-1.0, x0);
+    dX *= 1.0 / s;
   }
 
   /*
@@ -674,12 +680,102 @@ public:
   void
   grid_velocity_perturbation(VectorType & dW, VectorType const & dx) const
   {
-    auto const kernel = fluid->pde_operator->get_convective_kernel();
-    VectorType w0(kernel->get_grid_velocity());
-    move(dx, 1.0);
+    auto const   kernel = fluid->pde_operator->get_convective_kernel();
+    VectorType   w0(kernel->get_grid_velocity());
+    double const s = small_step(dx);
+    move(dx, s);
     dW = kernel->get_grid_velocity();
     restore();
     dW.add(-1.0, w0);
+    dW *= 1.0 / s;
+  }
+
+  /*
+   * State of the coupled fluid step (BDFCoupledSolution, explicit convective term) at which the
+   * residual is differentiated:
+   *   R_u = gamma_0/dt M u + V(u) + D_pen(u) + C_pen(u) + G(p) - M sum_i alpha_i/dt u_i
+   *         + sum_i beta_i C(u_i; x, w),
+   *   R_p = -Div(u),
+   * the penalty parameters from u_pen, all on the grid x of t_{n+1}.
+   */
+  struct StepState
+  {
+    VectorType const *              velocity = nullptr;
+    VectorType const *              pressure = nullptr;
+    VectorType const *              velocity_penalty = nullptr;
+    std::vector<VectorType const *> history; // u_{n-i}
+  };
+
+  StepState
+  current_step_state(VectorType const & velocity,
+                     VectorType const & pressure,
+                     VectorType const & velocity_penalty) const
+  {
+    StepState           state;
+    std::vector<double> times;
+    state.velocity         = &velocity;
+    state.pressure         = &pressure;
+    state.velocity_penalty = &velocity_penalty;
+    fluid->time_integrator->get_velocities_and_times(state.history, times);
+    return state;
+  }
+
+  // dst = dR/dx [dx] of the coupled step (block 0 velocity, block 1 pressure)
+  void
+  residual_derivative(VectorType &       dst_u,
+                      VectorType &       dst_p,
+                      StepState const &  state,
+                      VectorType const & dX,
+                      VectorType const & dW) const
+  {
+    auto const & param = fluid->pde_operator->get_parameters();
+    auto const & ti    = *fluid->time_integrator;
+    AssertThrow(param.temporal_discretization == IncNS::TemporalDiscretization::BDFCoupledSolution and
+                  not param.use_scaling_continuity and not param.right_hand_side and
+                  not param.apply_penalty_terms_in_postprocessing_step,
+                dealii::ExcMessage("Shape derivative of the step: coupled solver, no scaling of the "
+                                   "continuity equation, no body force, penalty terms in the "
+                                   "monolithic system."));
+    AssertThrow(not param.convective_problem() or
+                  param.treatment_of_convective_term == IncNS::TreatmentOfConvectiveTerm::Explicit,
+                dealii::ExcMessage("Shape derivative of the step: explicit convective term only."));
+    double const time = ti.get_next_time();
+    double const dt   = ti.get_time_step_size();
+
+    // mass: M'(gamma_0/dt u - sum_i alpha_i/dt u_i)
+    VectorType c(*state.velocity);
+    c *= ti.get_scaling_factor_time_derivative_term();
+    for(unsigned int i = 0; i < state.history.size(); ++i)
+      c.add(-ti.get_bdf_coefficient(i) / dt, *state.history[i]);
+    mass_derivative(dst_u, c, dX);
+
+    VectorType tmp;
+    if(param.convective_problem())
+      for(unsigned int i = 0; i < state.history.size(); ++i)
+      {
+        convective_derivative(tmp, *state.history[i], dX, dW, time);
+        dst_u.add(ti.get_extrapolation_coefficient(i), tmp);
+      }
+    if(param.viscous_problem())
+    {
+      viscous_derivative(tmp, *state.velocity, dX, time);
+      dst_u += tmp;
+    }
+    if(param.use_divergence_penalty)
+    {
+      divergence_penalty_derivative(tmp, *state.velocity, *state.velocity_penalty, dX);
+      dst_u += tmp;
+    }
+    if(param.use_continuity_penalty)
+    {
+      continuity_penalty_derivative(tmp, *state.velocity, *state.velocity_penalty, dX, time);
+      dst_u += tmp;
+    }
+    gradient_derivative(tmp, *state.pressure, dX, time);
+    dst_u += tmp;
+
+    divergence_derivative(dst_p, *state.velocity, dX, time);
+    dst_p *= -1.0;
   }
 
   /*
@@ -717,11 +813,12 @@ public:
     auto const div_gamma = [](tensor const & G, vector const & n) {
       return trace(G) - n * (G * n);
     };
-    auto const sign = [](scalar const & a, scalar const & scale, scalar & kink) {
+    double const tol  = kink_tolerance;
+    auto const   sign = [tol](scalar const & a, scalar const & scale, scalar & kink) {
       scalar sgn;
       for(unsigned int l = 0; l < scalar::size(); ++l)
       {
-        bool const zero = std::abs(a[l]) <= 1.e-12 * std::max<Number>(1., scale[l]);
+        bool const zero = std::abs(a[l]) <= tol * std::max<Number>(1., scale[l]);
         sgn[l]          = zero ? 0. : (a[l] > 0 ? 1. : -1.);
         if(zero)
           kink[l] = 1.;
@@ -833,7 +930,11 @@ public:
           vector const J    = v_m - v_p;
           scalar const a    = avg * n - wq * n;
           scalar const da   = davg * n + avg * dn - dw.get_value(q) * n - wq * dn;
-          scalar const sgn  = sign(a, avg.norm() + wq.norm(), kink);
+          scalar       sgn  = sign(a, avg.norm() + wq.norm(), kink);
+          // FSI interface: a = (g - w) . n vanishes up to the time discretization error (wall
+          // velocity = grid velocity); option (diagnostics): mean derivative there
+          if(interface_upwind_mean and type == IncNS::BoundaryTypeU::DirichletCached)
+            sgn = scalar(0.), kink = scalar(1.);
 
           vector flux  = a * avg + 0.5 * upwind * std::abs(a) * J;
           vector dflux = da * avg + a * davg + 0.5 * upwind * (sgn * da * J - std::abs(a) * dv_p);
@@ -1186,6 +1287,193 @@ public:
   }
 
   /*
+   * Check of the step derivative at the actual state and grid direction dx: dR/dx [dx] against
+   * the central difference of the complete residual of ExaDG's coupled operator
+   * (evaluate_nonlinear_residual with M sum alpha_i/dt u_i - sum beta_i C(u_i) and the penalty
+   * parameters recomputed from u_pen on the moved grid), and the traction derivative against
+   * interpolate_stress_bc. The penalty parameters of the solver are restored at the end.
+   */
+  void
+  check_step_derivative(IncNS::OperatorCoupled<dim, Number> const & op_coupled,
+                        StepState const &                           state,
+                        VectorType const &                          dx) const
+  {
+    auto & op    = const_cast<IncNS::OperatorCoupled<dim, Number> &>(op_coupled);
+    auto const & param = fluid->pde_operator->get_parameters();
+    auto const & ti    = *fluid->time_integrator;
+    double const time  = ti.get_next_time();
+    double const dt    = ti.get_time_step_size();
+
+    auto const update_penalty = [&]() {
+      if(param.use_divergence_penalty)
+        op.update_divergence_penalty_operator(*state.velocity_penalty);
+      if(param.use_continuity_penalty)
+        op.update_continuity_penalty_operator(*state.velocity_penalty);
+    };
+
+    typedef dealii::LinearAlgebra::distributed::BlockVector<Number> BlockVectorType;
+    BlockVectorType src;
+    op.initialize_block_vector_velocity_pressure(src);
+    src.block(0) = *state.velocity;
+    src.block(1) = *state.pressure;
+
+    auto const residual = [&](BlockVectorType & dst) {
+      update_penalty();
+      VectorType sum, rhs, conv;
+      fluid->pde_operator->initialize_vector_velocity(sum);
+      fluid->pde_operator->initialize_vector_velocity(rhs);
+      fluid->pde_operator->initialize_vector_velocity(conv);
+      for(unsigned int i = 0; i < state.history.size(); ++i)
+        sum.add(ti.get_bdf_coefficient(i) / dt, *state.history[i]);
+      fluid->pde_operator->apply_mass_operator(rhs, sum);
+      if(param.convective_problem())
+        for(unsigned int i = 0; i < state.history.size(); ++i)
+        {
+          fluid->pde_operator->evaluate_convective_term(conv, *state.history[i], time);
+          rhs.add(-ti.get_extrapolation_coefficient(i), conv);
+        }
+      op.initialize_block_vector_velocity_pressure(dst);
+      op.evaluate_nonlinear_residual(
+        dst, src, &rhs, time, ti.get_scaling_factor_time_derivative_term());
+    };
+    auto const traction = [&](VectorType & dst) {
+      update_penalty();
+      fluid->pde_operator->initialize_vector_velocity(dst);
+      fluid->pde_operator->interpolate_stress_bc(dst, *state.velocity, *state.pressure);
+    };
+
+    VectorType dX, dW;
+    grid_perturbation_velocity_space(dX, dx);
+    grid_velocity_perturbation(dW, dx);
+    BlockVectorType analytic;
+    op.initialize_block_vector_velocity_pressure(analytic);
+    residual_derivative(analytic.block(0), analytic.block(1), state, dX, dW);
+    VectorType analytic_traction;
+    traction_derivative(
+      analytic_traction, *state.velocity, *state.pressure, *state.velocity_penalty, dX);
+
+    pcout << "  shape derivative of the step at the state (|dx|_inf = " << dx.linfty_norm()
+          << ", |dR/dx dx| = " << analytic.l2_norm()
+          << ", |dT/dx dx| = " << analytic_traction.l2_norm() << "):" << std::endl;
+    for(double const max_move : {1.e-3, 1.e-4, 1.e-5, 1.e-6})
+    {
+      double const    eps = max_move / dx.linfty_norm();
+      BlockVectorType r_plus, r_minus;
+      VectorType      t_plus, t_minus;
+      move(dx, eps);
+      residual(r_plus);
+      traction(t_plus);
+      move(dx, -eps);
+      residual(r_minus);
+      traction(t_minus);
+      restore();
+      r_plus.add(-1.0, r_minus);
+      r_plus *= 0.5 / eps;
+      double const ru = r_plus.block(0).l2_norm(), rp = r_plus.block(1).l2_norm();
+      r_plus.add(-1.0, analytic);
+      t_plus.add(-1.0, t_minus);
+      t_plus *= 0.5 / eps;
+      double const tn = t_plus.l2_norm();
+      t_plus.add(-1.0, analytic_traction);
+      pcout << "    max move " << max_move << ": residual u rel. diff "
+            << r_plus.block(0).l2_norm() / ru << ", p " << r_plus.block(1).l2_norm() / rp
+            << ", traction " << t_plus.l2_norm() / tn << std::endl;
+    }
+
+    // term by term (velocity block)
+    {
+      VectorType c(*state.velocity);
+      c *= ti.get_scaling_factor_time_derivative_term();
+      for(unsigned int i = 0; i < state.history.size(); ++i)
+        c.add(-ti.get_bdf_coefficient(i) / dt, *state.history[i]);
+      std::vector<std::pair<std::string, std::function<void(VectorType &)>>> terms;
+      std::vector<VectorType>                                              analytic_terms(5);
+      mass_derivative(analytic_terms[0], c, dX);
+      terms.emplace_back("mass", [&](VectorType & dst) {
+        fluid->pde_operator->initialize_vector_velocity(dst);
+        fluid->pde_operator->apply_mass_operator(dst, c);
+      });
+      fluid->pde_operator->initialize_vector_velocity(analytic_terms[1]);
+      for(unsigned int i = 0; i < state.history.size(); ++i)
+      {
+        VectorType tmp;
+        convective_derivative(tmp, *state.history[i], dX, dW, time);
+        analytic_terms[1].add(ti.get_extrapolation_coefficient(i), tmp);
+      }
+      terms.emplace_back("convective", [&](VectorType & dst) {
+        VectorType conv;
+        fluid->pde_operator->initialize_vector_velocity(dst);
+        fluid->pde_operator->initialize_vector_velocity(conv);
+        for(unsigned int i = 0; i < state.history.size(); ++i)
+        {
+          fluid->pde_operator->evaluate_convective_term(conv, *state.history[i], time);
+          dst.add(ti.get_extrapolation_coefficient(i), conv);
+        }
+      });
+      gradient_derivative(analytic_terms[2], *state.pressure, dX, time);
+      terms.emplace_back("pressure gradient", [&](VectorType & dst) {
+        fluid->pde_operator->initialize_vector_velocity(dst);
+        fluid->pde_operator->evaluate_pressure_gradient_term(dst, *state.pressure, time);
+      });
+      viscous_derivative(analytic_terms[3], *state.velocity, dX, time);
+      {
+        VectorType tmp;
+        divergence_penalty_derivative(tmp, *state.velocity, *state.velocity_penalty, dX);
+        analytic_terms[3] += tmp;
+        continuity_penalty_derivative(tmp, *state.velocity, *state.velocity_penalty, dX, time);
+        analytic_terms[3] += tmp;
+      }
+      // viscous + penalties = R_u - mass - gradient + convective (rhs)
+      terms.emplace_back("viscous + penalties", [&](VectorType & dst) {
+        BlockVectorType r;
+        residual(r);
+        dst = r.block(0);
+        VectorType tmp;
+        terms[0].second(tmp);
+        dst.add(-1.0, tmp);
+        terms[2].second(tmp);
+        dst.add(-1.0, tmp);
+        terms[1].second(tmp);
+        dst.add(-1.0, tmp);
+      });
+      // convective term with the mean upwind derivative on the interface (sign of a = 0)
+      {
+        interface_upwind_mean = true;
+        VectorType kink_mask, tmp;
+        fluid->pde_operator->initialize_vector_velocity(analytic_terms[4]);
+        for(unsigned int i = 0; i < state.history.size(); ++i)
+        {
+          convective_derivative(tmp, *state.history[i], dX, dW, time, i == 0 ? &kink_mask : nullptr);
+          analytic_terms[4].add(ti.get_extrapolation_coefficient(i), tmp);
+        }
+        interface_upwind_mean = false;
+        unsigned int n_kink = 0;
+        for(unsigned int i = 0; i < kink_mask.locally_owned_size(); ++i)
+          n_kink += kink_mask.local_element(i) != 0;
+        pcout << "    convective, mean on the interface: dofs next to kinks "
+              << dealii::Utilities::MPI::sum(n_kink, mpi_comm) << std::endl;
+        terms.emplace_back("convective (iface mean)", terms[1].second);
+      }
+      for(unsigned int k = 0; k < terms.size(); ++k)
+      {
+        pcout << "    " << std::setw(22) << terms[k].first << " |analytic| "
+              << analytic_terms[k].l2_norm();
+        for(double const max_move : {1.e-4, 1.e-5, 1.e-6})
+        {
+          double const eps = max_move / dx.linfty_norm();
+          VectorType   fd;
+          central_difference(fd, terms[k].second, dx, eps);
+          double const n = fd.l2_norm();
+          fd.add(-1.0, analytic_terms[k]);
+          pcout << ", " << max_move << ": " << fd.l2_norm() / n;
+        }
+        pcout << std::endl;
+      }
+    }
+    update_penalty();
+  }
+
+  /*
    * Verification of the analytic derivatives against central differences of the operators of
    * ExaDG (diagnostics in the first time step). Prints the relative difference for several eps:
    * it decreases like eps^2 down to round-off.
@@ -1397,6 +1685,14 @@ public:
   }
 
 private:
+  // step s with max |s dx| = 1e-6 (grid displacement)
+  static double
+  small_step(VectorType const & dx)
+  {
+    double const m = dx.linfty_norm();
+    return m > 0.0 ? 1.e-6 / m : 1.0;
+  }
+
   // the check of report() restricted to the dofs with mask = 0 and to those with mask != 0
   void
   report_split(std::string const &                       name,
@@ -1502,6 +1798,8 @@ private:
 
   std::shared_ptr<SolverFluid<dim, Number>>             fluid;
   std::shared_ptr<IncNS::BoundaryDescriptor<dim> const> bc;
+  mutable double                                        kink_tolerance = 1.e-12;
+  mutable bool                                          interface_upwind_mean = false;
   MPI_Comm                                              mpi_comm;
   dealii::ConditionalOStream                            pcout;
 };

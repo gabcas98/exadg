@@ -880,10 +880,10 @@ public:
 
     pcout << "  tangent test (finite differences) and Taylor test (ratio -> 4):" << std::endl
           << "  " << std::setw(14) << "eps" << std::setw(16) << "|FD - Sv|/|Sv|" << std::setw(16)
-          << "Taylor rem." << std::setw(10) << "ratio" << std::endl;
+          << "central" << std::setw(16) << "Taylor rem." << std::setw(10) << "ratio" << std::endl;
 
     double remainder_old = 0.0;
-    for(unsigned int j = 0; j < 6; ++j)
+    for(unsigned int j = 0; j < 9; ++j)
     {
       double const eps = 1.e-1 * scale * std::pow(0.5, j);
       g_eps            = g;
@@ -897,9 +897,22 @@ public:
       diff.add(-1.0, Sv);
       double const tangent_error = norm_mismatch(diff) / std::max(norm_mismatch(Sv), 1.e-300);
 
+      // central difference (m(g + eps v) - m(g - eps v)) / (2 eps)
+      VectorType m_minus;
+      problem.initialize_vector(m_minus);
+      g_eps = g;
+      g_eps.add(-eps, v);
+      evaluate(m_minus, g_eps);
+      restore_linearization();
+      diff = m_eps;
+      diff.add(-1.0, m_minus);
+      diff *= 0.5 / eps;
+      diff.add(-1.0, Sv);
+      double const central_error = norm_mismatch(diff) / std::max(norm_mismatch(Sv), 1.e-300);
+
       double const remainder = std::abs(J_eps - J0 - eps * r_dot_v);
       pcout << "  " << std::setw(14) << eps << std::setw(16) << tangent_error << std::setw(16)
-            << remainder;
+            << central_error << std::setw(16) << remainder;
       if(j > 0)
         pcout << std::setw(10) << std::fixed << std::setprecision(3)
               << remainder_old / std::max(remainder, 1.e-300) << std::scientific

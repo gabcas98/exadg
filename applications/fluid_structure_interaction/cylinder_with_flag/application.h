@@ -328,6 +328,10 @@ private:
                         ale_rel_tol,
                         "Relative tolerance of the linear solver of the ALE elasticity.",
                         dealii::Patterns::Double(0.0));
+      prm.add_parameter("UpwindFactor",
+                        upwind_factor,
+                        "Upwind factor of the convective flux (0: central flux).",
+                        dealii::Patterns::Double(0.0));
       prm.add_parameter("ALELargeDeformation",
                         ale_large_deformation,
                         "Nonlinear (large-deformation) elasticity for the ALE mesh motion.",
@@ -420,6 +424,7 @@ private:
   IncNS::MeshMovementType   mesh_movement_type    = IncNS::MeshMovementType::Elasticity;
   unsigned int              mapping_degree        = 0;
   bool                      ale_large_deformation = false;
+  double                    upwind_factor         = 1.0;
   double                    ale_abs_tol           = ABS_TOL;
   Structure::Preconditioner ale_preconditioner    = Structure::Preconditioner::Multigrid;
   double                    ale_rel_tol           = REL_TOL;
@@ -487,7 +492,7 @@ private:
     param.degree_p                    = DegreePressure::MixedOrder;
 
     // convective term
-    param.upwind_factor = 1.0;
+    param.upwind_factor = upwind_factor;
 
     // viscous term
     param.IP_formulation_viscous = InteriorPenaltyFormulation::SIPG;

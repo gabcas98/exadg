@@ -46,6 +46,7 @@
 
 // ExaDG
 #include <exadg/fluid_structure_interaction/optimal_control/parameters.h>
+#include <exadg/fluid_structure_interaction/optimal_control/shape_derivative.h>
 #include <exadg/fluid_structure_interaction/single_field_solvers/fluid.h>
 #include <exadg/fluid_structure_interaction/single_field_solvers/structure.h>
 #include <exadg/functions_and_boundary_conditions/interface_coupling.h>
@@ -295,6 +296,8 @@ public:
     tangent_difference            = param.tangent_difference;
     native_tangent_step           = param.native_tangent_step;
     full_state_tangent_step       = param.full_state_tangent_step;
+    shape_derivative_tangent      = param.shape_derivative_tangent;
+    shape_check_pending           = param.shape_derivative_tangent and param.verify_derivatives;
     area_ratio_from_state         = param.area_ratio_from_state;
     surrogate_diagnostics_enabled = param.surrogate_diagnostics;
     tangent_initial_guess         = param.tangent_initial_guess;
@@ -576,6 +579,8 @@ public:
     VectorType control;      // FullState tangent
     VectorType mismatch;     // FullState tangent
     VectorType displacement; // FullState tangent with GeometryInState: geometry of the point
+    VectorType fluid_velocity; // ShapeDerivativeTangent: fluid state of the point
+    VectorType fluid_pressure;
   };
 
   Linearization
@@ -590,9 +595,15 @@ public:
       data.base_data = native_base_data;
       if(tangent_difference == TangentDifference::FullState)
       {
-        data.control      = linearization_control;
-        data.mismatch     = linearization_mismatch;
+        data.control  = linearization_control;
+        data.mismatch = linearization_mismatch;
+      }
+      if(tangent_difference == TangentDifference::FullState or shape_tangent())
         data.displacement = linearization_displacement;
+      if(shape_tangent())
+      {
+        data.fluid_velocity = shape_fluid_velocity;
+        data.fluid_pressure = shape_fluid_pressure;
       }
     }
     return data;
@@ -609,10 +620,18 @@ public:
       native_base_data = data.base_data;
       if(tangent_difference == TangentDifference::FullState)
       {
-        linearization_control      = data.control;
-        linearization_mismatch     = data.mismatch;
+        linearization_control  = data.control;
+        linearization_mismatch = data.mismatch;
+      }
+      if(tangent_difference == TangentDifference::FullState or shape_tangent())
+      {
         linearization_displacement = data.displacement;
         restore_geometry(linearization_displacement);
+      }
+      if(shape_tangent())
+      {
+        shape_fluid_velocity = data.fluid_velocity;
+        shape_fluid_pressure = data.fluid_pressure;
       }
     }
   }
@@ -1102,6 +1121,13 @@ public:
     }
 
     pcout << std::defaultfloat;
+  }
+
+  // analytic shape derivative of the fluid step (ShapeDerivativeTangent)
+  void
+  set_shape_derivative(std::shared_ptr<FluidShapeDerivative<dim, Number>> shape)
+  {
+    shape_derivative = shape;
   }
 
   void
@@ -2805,10 +2831,81 @@ private:
 
     if(tangent_difference == TangentDifference::FullState)
     {
-      linearization_control      = g;
-      linearization_mismatch     = m;
-      linearization_displacement = structure->time_integrator->get_displacement_np();
+      linearization_control  = g;
+      linearization_mismatch = m;
     }
+    if(tangent_difference == TangentDifference::FullState or shape_tangent())
+      linearization_displacement = structure->time_integrator->get_displacement_np();
+    if(shape_tangent())
+    {
+      shape_control        = g;
+      shape_fluid_velocity = fluid->time_integrator->get_velocity_np();
+      shape_fluid_pressure = fluid->time_integrator->get_pressure_np();
+    }
+  }
+
+  // ShapeDerivativeTangent active (the shape derivative object is set by the driver)
+  bool
+  shape_tangent() const
+  {
+    return shape_derivative_tangent and geometry_in_state and shape_derivative.get() != nullptr and
+           tangent_difference == TangentDifference::Analytic;
+  }
+
+  /*
+   * Shape part of the tangent for the structure displacement perturbation dd (GeometryInState):
+   * grid perturbation dx = E(dd) of the (linear) ALE problem, dx = x(d + h dd) - x(d) / h;
+   * rhs_fluid -= dR/dx [dx] (shape derivative of the fluid step at the fluid state of the
+   * linearization point); traction_shape = Pi_s (-dI_sigma/dx [dx]) (nodal flux traction).
+   */
+  void
+  shape_tangent_terms(BlockVectorType &  rhs_fluid,
+                      VectorType &       traction_shape,
+                      VectorType const & dd) const
+  {
+    AssertThrow(not fluid->pde_operator->get_parameters().ale_formulation or
+                  native_extrapolated_velocity.size() > 0,
+                dealii::ExcMessage("Shape tangent: no penalty velocity."));
+    VectorType const & d0 = linearization_displacement;
+    VectorType         x0(fluid->ale_mapping->get_displacement());
+    double const       dd_max = dd.linfty_norm();
+    initialize_vector(traction_shape);
+    if(dd_max == 0.0)
+      return;
+    // the ALE problem is linear (Poisson, linear elasticity): any h; small to keep cells valid
+    double const h = 1.e-4 / dd_max;
+    VectorType   d1(d0);
+    d1.add(h, dd);
+    mesh_update(d1);
+    VectorType dx(fluid->ale_mapping->get_displacement());
+    dx.add(-1.0, x0);
+    dx *= 1.0 / h;
+    restore_geometry(d0);
+
+    VectorType dX, dW;
+    shape_derivative->grid_perturbation_velocity_space(dX, dx);
+    shape_derivative->grid_velocity_perturbation(dW, dx);
+
+    auto const state = shape_derivative->current_step_state(shape_fluid_velocity,
+                                                            shape_fluid_pressure,
+                                                            native_extrapolated_velocity);
+    if(shape_check_pending)
+    {
+      shape_derivative->check_step_derivative(*operator_coupled, state, dx);
+      shape_check_pending = false;
+    }
+    BlockVectorType r;
+    operator_coupled->initialize_block_vector_velocity_pressure(r);
+    shape_derivative->residual_derivative(r.block(0), r.block(1), state, dX, dW);
+    rhs_fluid.add(-1.0, r);
+
+    VectorType stress, rhs;
+    shape_derivative->traction_derivative(
+      stress, shape_fluid_velocity, shape_fluid_pressure, native_extrapolated_velocity, dX);
+    stress *= -1.0;
+    initialize_vector(rhs);
+    traction_load(rhs, stress);
+    solve_mass(structure_space, traction_shape, rhs);
   }
 
   /*
@@ -2904,6 +3001,41 @@ private:
       operator_coupled->initialize_block_vector_velocity_pressure(sol_fluid);
       native_boundary_terms(rhs_fluid, *fluid_neumann);
       *fluid_neumann = native_base_data;
+      // implicit geometry: shape derivative with the displacement perturbation y / c_v
+      VectorType traction_shape;
+      if(shape_tangent())
+      {
+        VectorType dd(y);
+        dd *= 1.0 / velocity_factor();
+        if(shape_check_pending)
+        {
+          // displacement sensitivity of the structure step: central difference in g
+          auto &       self = const_cast<InterfaceProblem &>(*this);
+          double const h    = 1.e-3 * std::max<double>(shape_control.l2_norm(), 1.0) / src.l2_norm();
+          VectorType   d_plus, d_minus, g_eps(shape_control);
+          g_eps.add(h, src);
+          self.fill_structure_load(g_eps);
+          structure->time_integrator->advance_one_timestep_partitioned_solve(true);
+          d_plus = structure->time_integrator->get_displacement_np();
+          g_eps.add(-2.0 * h, src);
+          self.fill_structure_load(g_eps);
+          structure->time_integrator->advance_one_timestep_partitioned_solve(true);
+          d_minus = structure->time_integrator->get_displacement_np();
+          self.fill_structure_load(shape_control);
+          structure->time_integrator->advance_one_timestep_partitioned_solve(true);
+          d_plus.add(-1.0, d_minus);
+          d_plus *= 0.5 / h;
+          double const fd_norm = d_plus.l2_norm();
+          d_plus.add(-1.0, dd);
+          VectorType v_fd(d_plus);
+          dealii::ConditionalOStream pc(std::cout,
+                                        dealii::Utilities::MPI::this_mpi_process(mpi_comm) == 0);
+          pc << "  structure displacement sensitivity: |FD| = " << fd_norm << ", |y/c_v| = "
+             << dd.l2_norm() << ", rel. diff = " << d_plus.l2_norm() / fd_norm
+             << " (c_v = " << velocity_factor() << ")" << std::endl;
+        }
+        shape_tangent_terms(rhs_fluid, traction_shape, dd);
+      }
       time_tangent_parts[1] += timer_sub.wall_time();
       timer_sub.restart();
       VectorType w_tangent(y);
@@ -2939,6 +3071,8 @@ private:
       VectorType traction;
       initialize_vector(traction);
       native_traction_of(traction, sol_fluid.block(0), sol_fluid.block(1), dg.get());
+      if(shape_tangent())
+        traction += traction_shape;
       time_tangent_parts[3] += timer_sub.wall_time();
       record_fluid_tangent(y, traction);
       dst.add(-1.0, traction);
@@ -4610,6 +4744,12 @@ private:
   VectorType               linearization_control;
   VectorType               linearization_mismatch;
   VectorType               linearization_displacement;
+  bool                     shape_derivative_tangent = false;
+  mutable bool             shape_check_pending      = false;
+  VectorType               shape_control;
+  VectorType               shape_fluid_velocity;
+  VectorType               shape_fluid_pressure;
+  std::shared_ptr<FluidShapeDerivative<dim, Number>> shape_derivative;
   mutable unsigned long long full_state_tangents = 0;
   bool                   area_ratio_from_state         = true;
   bool                   surrogate_diagnostics_enabled = false;

@@ -54,6 +54,14 @@ public:
   double
   get_scaling_factor_time_derivative_term() const;
 
+  // coefficient alpha_i of the BDF time derivative (of the solution at t_{n-i}); public for
+  // coupling schemes that differentiate the discrete time step
+  double
+  get_bdf_coefficient(unsigned int const i) const
+  {
+    return bdf.get_alpha(i);
+  }
+
 protected:
   void
   update_time_integrator_constants() override;
