@@ -970,10 +970,16 @@ Driver<dim, Number>::solve_optimal_control() const
       {
         double const           time   = fluid->time_integrator->get_time();
         OptimalControl::Method method = oc_parameters.method;
-        for(auto const & s : oc_schedule)
-          if(time >= s.first - 1.e-12)
-            method = s.second;
-        if(oc_windows.empty() or oc_windows.back().method != method)
+        int                    entry  = -1;
+        for(unsigned int i = 0; i < oc_schedule.size(); ++i)
+          if(time >= oc_schedule[i].first - 1.e-12)
+          {
+            method = oc_schedule[i].second;
+            entry  = i;
+          }
+        // every schedule entry opens a window, also if it repeats the method (reference window)
+        if(oc_windows.empty() or oc_windows.back().method != method or
+           oc_windows.back().schedule_entry != entry)
         {
           if(not oc_windows.empty() or not oc_schedule.empty())
             pcout << std::endl
@@ -981,8 +987,9 @@ Driver<dim, Number>::solve_optimal_control() const
                   << " from t = " << time << std::endl;
           oc_optimizer->set_method(method);
           OCWindow window;
-          window.method  = method;
-          window.t_start = time;
+          window.method         = method;
+          window.schedule_entry = entry;
+          window.t_start        = time;
           oc_windows.push_back(window);
         }
       }

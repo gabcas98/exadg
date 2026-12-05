@@ -178,6 +178,7 @@ private:
   struct OCWindow
   {
     OptimalControl::Method     method;
+    int                        schedule_entry = -1; // entry of MethodSchedule, -1: none
     double                     t_start = 0.0, t_end = 0.0;
     unsigned int               steps = 0, not_converged = 0;
     double                     wall_time    = 0.0;

@@ -34,6 +34,7 @@
 // deal.II
 #include <deal.II/base/conditional_ostream.h>
 #include <deal.II/base/exceptions.h>
+#include <deal.II/base/timer.h>
 
 // ExaDG
 #include <exadg/fluid_structure_interaction/optimal_control/parameters.h>
@@ -84,6 +85,7 @@ struct Statistics
   double       cost                        = 0.0;
   double       mismatch_norm               = 0.0;
   double       gradient_norm               = 0.0;
+  double       wall_time                   = 0.0; // wall time of the solve in seconds
 
   void
   add(Statistics const & other)
@@ -96,6 +98,7 @@ struct Statistics
     preconditioner_applications += other.preconditioner_applications;
     model_steps_tried += other.model_steps_tried;
     model_steps_accepted += other.model_steps_accepted;
+    wall_time += other.wall_time;
   }
 };
 
@@ -213,6 +216,7 @@ public:
     if(active_method == Method::InterfaceQuasiNewton)
       return solve_quasi_newton(g);
 
+    dealii::Timer timer;
     stats = Statistics();
     lbfgs_s.clear();
     lbfgs_y.clear();
@@ -569,13 +573,14 @@ public:
       save_linearization();
     }
 
+    stats.wall_time = timer.wall_time();
     if(param.verbose)
       pcout << "  OC " << method_to_string(active_method) << ": " << stats.reason << ", "
             << stats.iterations << " it, " << stats.state_evaluations << " states, "
             << stats.tangent_solves << " S, " << stats.adjoint_solves << " S*, "
             << stats.krylov_iterations << " Krylov, " << stats.preconditioner_applications
             << " P, ||m|| = " << std::scientific << std::setprecision(3) << stats.mismatch_norm
-            << std::defaultfloat << std::endl;
+            << ", wall = " << stats.wall_time << " s" << std::defaultfloat << std::endl;
 
     archive_recycled_pairs();
 
@@ -604,6 +609,7 @@ public:
   Statistics
   solve_quasi_newton(VectorType & g)
   {
+    dealii::Timer timer;
     stats = Statistics();
 
     VectorType m, g_old, m_old;
@@ -838,12 +844,14 @@ public:
       }
     }
 
+    stats.wall_time = timer.wall_time();
     if(param.verbose)
       pcout << "  OC " << method_to_string(active_method) << ": " << stats.reason << ", "
             << stats.iterations << " it, " << stats.state_evaluations << " states, "
             << stats.krylov_iterations << " secant columns, " << stats.restarts
             << " restarts, ||m|| = " << std::scientific << std::setprecision(3)
-            << stats.mismatch_norm << std::defaultfloat << std::endl;
+            << stats.mismatch_norm << ", wall = " << stats.wall_time << " s" << std::defaultfloat
+            << std::endl;
 
     return stats;
   }
