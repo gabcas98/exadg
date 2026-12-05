@@ -202,6 +202,7 @@ struct Parameters
       mismatch_tolerance(1.e-10),
       mismatch_tolerance_relative(0.0),
       mismatch_reduction(0.0),
+      machine_precision_acceptance(0.0),
       linearized_tolerance_factor(1.0),
       linearized_tolerance_target(0.0),
       recycled_preconditioner(false),
@@ -319,6 +320,15 @@ struct Parameters
                         "InterfaceQuasiNewton: stop if ||m||_M <= max(MismatchTolerance, "
                         "MismatchToleranceRelative * ||g||_M), i.e. relative to the size of the "
                         "control (0: absolute tolerance only).",
+                        dealii::Patterns::Double(0.0),
+                        false);
+      prm.add_parameter("MachinePrecisionAcceptance",
+                        machine_precision_acceptance,
+                        "kappa: an iterate with J_m = 1/2 ||m||_M^2 <= kappa eps J_m(m_0) (eps the "
+                        "machine precision, m_0 the mismatch of the initial guess) is accepted "
+                        "and the solve stops, i.e. ||m||_M <= sqrt(kappa eps) ||m_0||_M; a trial "
+                        "step below this level is accepted without the Armijo condition (round-off "
+                        "and solver noise dominate there) and no gradient is computed. 0: off.",
                         dealii::Patterns::Double(0.0),
                         false);
       prm.add_parameter("MismatchReduction",
@@ -912,6 +922,7 @@ struct Parameters
   double       mismatch_tolerance;
   double       mismatch_tolerance_relative;
   double       mismatch_reduction;
+  double       machine_precision_acceptance;
   double       linearized_tolerance_factor;
   double       linearized_tolerance_target;
   bool         recycled_preconditioner;

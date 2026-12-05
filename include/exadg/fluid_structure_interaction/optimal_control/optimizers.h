@@ -187,7 +187,20 @@ public:
       tolerance = std::max(tolerance, param.mismatch_tolerance_relative * norm_mismatch(g));
     if(param.mismatch_reduction > 0.0)
       tolerance = std::max(tolerance, param.mismatch_reduction * m0_norm);
+    // cost reduced to the machine precision relative to the initial guess
+    tolerance = std::max(tolerance, machine_precision_norm(m0_norm));
     return tolerance;
+  }
+
+  // ||m||_M below which J_m = 1/2 ||m||^2 <= kappa eps J_m(m_0) (MachinePrecisionAcceptance)
+  double
+  machine_precision_norm(double const m0_norm) const
+  {
+    return param.machine_precision_acceptance > 0.0 ?
+             std::sqrt(param.machine_precision_acceptance *
+                       std::numeric_limits<double>::epsilon()) *
+               m0_norm :
+             0.0;
   }
 
   /*
@@ -214,6 +227,7 @@ public:
     double J = evaluate(m, g);
     save_linearization();
     double const m0_norm = norm_mismatch(m);
+    acceptance_norm      = machine_precision_norm(m0_norm);
     if(param.surrogate_diagnostics)
       problem.surrogate_diagnostics(m, pcout);
     if(param.cheap_tangent_diagnostics)
@@ -1265,7 +1279,12 @@ private:
       double const merit_trial =
         merit_is_mismatch ? 0.5 * problem.inner_product_mismatch(trial_m, trial_m) : J_trial;
 
-      if(std::isfinite(merit_trial) and merit_trial <= merit + param.armijo_c1 * alpha * slope)
+      // below the machine-precision level of the cost: accepted without the Armijo condition
+      bool const at_noise_level =
+        acceptance_norm > 0.0 and std::isfinite(merit_trial) and
+        norm_mismatch(trial_m) <= acceptance_norm;
+      if(at_noise_level or
+         (std::isfinite(merit_trial) and merit_trial <= merit + param.armijo_c1 * alpha * slope))
       {
         g = trial_g;
         m = trial_m;
@@ -2144,6 +2163,8 @@ private:
   typename Problem::Linearization  linearization;
   bool                             state_is_current = false;
   double                           last_alpha       = 0.0;
+  // MachinePrecisionAcceptance: ||m||_M of the machine-precision level of the current solve
+  double acceptance_norm = 0.0;
 
   // persistent across time steps: adaptive LM parameter and trust-region radius
   double lm_lambda;
