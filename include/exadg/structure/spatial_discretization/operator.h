@@ -333,9 +333,9 @@ public:
    * Transpose of the linear map from the DirichletCached data g (container of the boundary
    * descriptor) to the solution of the linear problem (rhs() and solve_linear() with the data g,
    * other data fixed): x = [-A_FF^{-1} A_FB Phi(g); Phi(g)], Phi the face-wise writing of the data
-   * into the constrained degrees of freedom (set_inhomogeneous_constrained_values). Given x_bar, the
-   * container is overwritten by Phi^T (x_bar - A q), q = [A_FF^{-1} x_bar_F; 0]. Linear problems
-   * only.
+   * into the constrained degrees of freedom (set_inhomogeneous_constrained_values). Given x_bar,
+   * the container is overwritten by Phi^T (x_bar - A q), q = [A_FF^{-1} x_bar_F; 0]. Linear
+   * problems only.
    */
   void
   solve_linear_transpose_dirichlet_cached(VectorType const & x_bar, double const time) const;

@@ -1147,7 +1147,7 @@ Operator<dim, Number>::solve_linear(VectorType &       sol,
 template<int dim, typename Number>
 void
 Operator<dim, Number>::solve_linear_transpose_dirichlet_cached(VectorType const & x_bar,
-                                                              double const       time) const
+                                                               double const       time) const
 {
   AssertThrow(not param.large_deformation,
               dealii::ExcMessage("Transpose of the Dirichlet data map: linear problems only."));
@@ -1180,19 +1180,19 @@ void
 Operator<dim, Number>::dirichlet_cached_data_transpose(VectorType & y) const
 {
   // the faces in reverse order of set_inhomogeneous_constrained_values(): each face reads the dual
-  // values of its nodes, which it overwrites in the forward (consumed). Ghost entries are written by
-  // the forward without effect: they are zero here.
+  // values of its nodes, which it overwrites in the forward (consumed). Ghost entries are written
+  // by the forward without effect: they are zero here.
   auto & container = const_cast<ContainerInterfaceData<1, dim, double> &>(
     *boundary_descriptor->get_dirichlet_cached_data());
   container.set_zero();
   y.zero_out_ghost_values();
-  unsigned int const dof_index  = get_dof_index();
-  unsigned int const quad_index = get_quad_index_gauss_lobatto();
+  unsigned int const                                dof_index  = get_dof_index();
+  unsigned int const                                quad_index = get_quad_index_gauss_lobatto();
   dealii::FEFaceEvaluation<dim, -1, 0, dim, Number> integrator(*matrix_free,
                                                                true,
                                                                dof_index,
                                                                quad_index);
-  unsigned int const n_inner = matrix_free->n_inner_face_batches();
+  unsigned int const                                n_inner = matrix_free->n_inner_face_batches();
   for(unsigned int face = n_inner + matrix_free->n_boundary_face_batches(); face-- > n_inner;)
   {
     if(boundary_descriptor->get_boundary_type(matrix_free->get_boundary_id(face)) !=

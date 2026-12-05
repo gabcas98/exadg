@@ -256,12 +256,12 @@ struct Parameters
       extrapolate_control(true),
       control_extrapolation_order(2),
       verify_derivatives(false),
-      verify_derivatives_time(0.0),
-      shape_derivative_diagnostics(false),
-      shape_derivative_tangent(false),
       spectrum_diagnostics_interval(0),
       spectrum_diagnostics_file(""),
       formulation(Formulation::NativeTraction),
+      shape_derivative_diagnostics(false),
+      verify_derivatives_time(0.0),
+      shape_derivative_tangent(false),
       stopping_criterion(StoppingCriterion::DisplacementResidual),
       traction_transfer(TractionTransfer::Evaluation),
       tangent_difference(TangentDifference::Analytic),
@@ -583,13 +583,12 @@ struct Parameters
         "the previous one) or from the geometry of the time step (false; consistent state map).",
         dealii::Patterns::Bool(),
         false);
-      prm.add_parameter(
-        "FullStateTangentStep",
-        full_state_tangent_step,
-        "NativeTangentDifference FullState: step h of the difference quotient "
-        "(m(g + h v) - m(g)) / h relative to max(|g|, |v|).",
-        dealii::Patterns::Double(0.0),
-        false);
+      prm.add_parameter("FullStateTangentStep",
+                        full_state_tangent_step,
+                        "NativeTangentDifference FullState: step h of the difference quotient "
+                        "(m(g + h v) - m(g)) / h relative to max(|g|, |v|).",
+                        dealii::Patterns::Double(0.0),
+                        false);
       prm.add_parameter(
         "NativeTangentStep",
         native_tangent_step,

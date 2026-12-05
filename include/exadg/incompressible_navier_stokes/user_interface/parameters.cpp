@@ -1357,9 +1357,7 @@ Parameters::print_parameters_coupled_solver(dealii::ConditionalOStream const & p
      preconditioner_pressure_block == SchurComplementPreconditioner::CahouetChabard or
      preconditioner_pressure_block == SchurComplementPreconditioner::PressureConvectionDiffusion)
   {
-    print_parameter(pcout,
-                    "Direct solver for Laplace operator",
-                    direct_solve_of_pressure_block);
+    print_parameter(pcout, "Direct solver for Laplace operator", direct_solve_of_pressure_block);
 
     if(not direct_solve_of_pressure_block)
       multigrid_data_pressure_block.print(pcout);

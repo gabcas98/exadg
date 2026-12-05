@@ -148,7 +148,9 @@ public:
   }
 
   void
-  solve_linear_system(VectorType & solution, VectorType const & rhs, double const time) const override
+  solve_linear_system(VectorType &       solution,
+                      VectorType const & rhs,
+                      double const       time) const override
   {
     pde_operator->initialize_dof_vector(solution);
     pde_operator->solve(solution, rhs, time);

@@ -1280,9 +1280,8 @@ private:
         merit_is_mismatch ? 0.5 * problem.inner_product_mismatch(trial_m, trial_m) : J_trial;
 
       // below the machine-precision level of the cost: accepted without the Armijo condition
-      bool const at_noise_level =
-        acceptance_norm > 0.0 and std::isfinite(merit_trial) and
-        norm_mismatch(trial_m) <= acceptance_norm;
+      bool const at_noise_level = acceptance_norm > 0.0 and std::isfinite(merit_trial) and
+                                  norm_mismatch(trial_m) <= acceptance_norm;
       if(at_noise_level or
          (std::isfinite(merit_trial) and merit_trial <= merit + param.armijo_c1 * alpha * slope))
       {
@@ -2085,12 +2084,12 @@ private:
         if(w_norm(j + 1) >= tr_radius)
         {
           // tau >= 0 with ||x_j + tau p_j||_W = radius
-          double const pp  = problem.inner_product(P[j], WP[j]);
-          double const xp  = problem.inner_product(X[j], WP[j]);
-          double const xx  = problem.inner_product(X[j], WX[j]);
+          double const pp   = problem.inner_product(P[j], WP[j]);
+          double const xp   = problem.inner_product(X[j], WP[j]);
+          double const xx   = problem.inner_product(X[j], WX[j]);
           double const disc = xp * xp + pp * (tr_radius * tr_radius - xx);
           double const tau  = (-xp + std::sqrt(std::max(0.0, disc))) / pp;
-          d                = X[j];
+          d                 = X[j];
           d.add(tau, P[j]);
           Hd = b;
           Hd.add(-1.0, RES[j]);

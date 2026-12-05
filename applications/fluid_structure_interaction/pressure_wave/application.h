@@ -30,11 +30,11 @@ namespace ExaDG
 double const FLUID_VISCOSITY = 3.0e-6;
 double const FLUID_DENSITY   = 1.0e3;
 
-double const DENSITY_STRUCTURE        = 1.2e3;
+double const DENSITY_STRUCTURE = 1.2e3;
 // Application/StructureDensity (> 0 overrides DENSITY_STRUCTURE, density ratio studies)
 inline double DENSITY_STRUCTURE_OVERRIDE = 0.0;
-double const POISSONS_RATIO_STRUCTURE = 0.3;
-double const YOUNGS_MODULUS_STRUCTURE = 3.0e5;
+double const  POISSONS_RATIO_STRUCTURE   = 0.3;
+double const  YOUNGS_MODULUS_STRUCTURE   = 3.0e5;
 
 double const R_INNER = 0.5e-2;
 double const R_OUTER = 0.6e-2;
@@ -175,15 +175,15 @@ public:
   }
 
 private:
-  double       end_time             = END_TIME;
-  double       time_step_size       = TIME_STEP_SIZE;
-  double       output_interval      = 0.0;
-  bool         coupled_fluid_solver = false;
-  double       coupled_abs_tol      = 1.e-14;
-  double       coupled_rel_tol      = 1.e-8;
-  bool         coupled_schur_direct = false;
-  double       fluid_rel_tol        = REL_TOL;
-  double       ale_rel_tol          = REL_TOL;
+  double                        end_time             = END_TIME;
+  double                        time_step_size       = TIME_STEP_SIZE;
+  double                        output_interval      = 0.0;
+  bool                          coupled_fluid_solver = false;
+  double                        coupled_abs_tol      = 1.e-14;
+  double                        coupled_rel_tol      = 1.e-8;
+  bool                          coupled_schur_direct = false;
+  double                        fluid_rel_tol        = REL_TOL;
+  double                        ale_rel_tol          = REL_TOL;
   IncNS::MomentumPreconditioner coupled_velocity_preconditioner =
     IncNS::MomentumPreconditioner::InverseMassMatrix;
   IncNS::SchurComplementPreconditioner coupled_schur_preconditioner =
@@ -300,8 +300,7 @@ private:
 
     if(this->param.temporal_discretization == TemporalDiscretization::BDFDualSplitting)
     {
-      this->param.solver_data_momentum =
-        SolverData(1000, ABS_TOL, fluid_rel_tol, LinearSolver::CG);
+      this->param.solver_data_momentum = SolverData(1000, ABS_TOL, fluid_rel_tol, LinearSolver::CG);
       this->param.preconditioner_momentum = MomentumPreconditioner::InverseMassMatrix;
     }
 
@@ -370,14 +369,14 @@ private:
       param.apply_penalty_terms_in_postprocessing_step = false;
       param.solver_data_coupled =
         SolverData(1e4, coupled_abs_tol, coupled_rel_tol, LinearSolver::FGMRES, 100);
-      param.preconditioner_velocity_block = coupled_velocity_preconditioner;
+      param.preconditioner_velocity_block          = coupled_velocity_preconditioner;
       param.multigrid_operator_type_velocity_block = MultigridOperatorType::ReactionDiffusion;
       param.multigrid_data_velocity_block.smoother_data.smoother = MultigridSmoother::Chebyshev;
       param.multigrid_data_velocity_block.coarse_problem.solver  = MultigridCoarseGridSolver::CG;
       param.multigrid_data_velocity_block.coarse_problem.preconditioner =
         MultigridCoarseGridPreconditioner::AMG;
-      param.preconditioner_pressure_block  = coupled_schur_preconditioner;
-      param.direct_solve_of_pressure_block = coupled_schur_direct;
+      param.preconditioner_pressure_block                       = coupled_schur_preconditioner;
+      param.direct_solve_of_pressure_block                      = coupled_schur_direct;
       param.multigrid_data_pressure_block.type                  = MultigridType::cphMG;
       param.multigrid_data_pressure_block.coarse_problem.solver = MultigridCoarseGridSolver::CG;
       param.multigrid_data_pressure_block.coarse_problem.preconditioner =
@@ -560,8 +559,8 @@ private:
     IncNS::PostProcessorData<dim> pp_data;
 
     // write output for visualization of results
-    pp_data.output_data.time_control_data.is_active        = this->output_parameters.write;
-    pp_data.output_data.time_control_data.start_time       = 0.0;
+    pp_data.output_data.time_control_data.is_active  = this->output_parameters.write;
+    pp_data.output_data.time_control_data.start_time = 0.0;
     pp_data.output_data.time_control_data.trigger_interval =
       output_interval > 0.0 ? output_interval : OUTPUT_INTERVAL_TIME;
     pp_data.output_data.directory                 = this->output_parameters.directory + "vtu/";
@@ -811,15 +810,15 @@ public:
   }
 
 private:
-  double                    end_time                 = END_TIME;
-  double                    time_step_size           = TIME_STEP_SIZE;
-  double                    output_interval          = 0.0;
-  bool                      pull_back_traction       = true;
-  double                    spectral_radius          = 0.8;
-  Structure::Preconditioner structure_preconditioner = Structure::Preconditioner::AMG;
+  double                    end_time                        = END_TIME;
+  double                    time_step_size                  = TIME_STEP_SIZE;
+  double                    output_interval                 = 0.0;
+  bool                      pull_back_traction              = true;
+  double                    spectral_radius                 = 0.8;
+  Structure::Preconditioner structure_preconditioner        = Structure::Preconditioner::AMG;
   unsigned int              structure_preconditioner_update = 10;
-  double                    structure_newton_rel_tol = REL_TOL;
-  double                    structure_linear_rel_tol = REL_TOL_LINEARIZED;
+  double                    structure_newton_rel_tol        = REL_TOL;
+  double                    structure_linear_rel_tol        = REL_TOL_LINEARIZED;
 
   void
   set_parameters() final
@@ -851,8 +850,8 @@ private:
 
     param.newton_solver_data = Newton::SolverData(1e4, ABS_TOL, structure_newton_rel_tol);
     if(param.large_deformation)
-      param.solver_data = SolverData(
-        1e4, ABS_TOL_LINEARIZED, structure_linear_rel_tol, LinearSolver::FGMRES, 100);
+      param.solver_data =
+        SolverData(1e4, ABS_TOL_LINEARIZED, structure_linear_rel_tol, LinearSolver::FGMRES, 100);
     else
       param.solver_data = SolverData(1e4, ABS_TOL, REL_TOL, LinearSolver::FGMRES, 100);
     param.preconditioner                               = structure_preconditioner;
@@ -860,9 +859,9 @@ private:
     param.multigrid_data.coarse_problem.solver         = MultigridCoarseGridSolver::CG;
     param.multigrid_data.coarse_problem.preconditioner = MultigridCoarseGridPreconditioner::AMG;
 
-    unsigned int const update_interval = std::max(1u, structure_preconditioner_update);
-    param.update_preconditioner                         = structure_preconditioner_update > 0;
-    param.update_preconditioner_every_time_steps        = update_interval;
+    unsigned int const update_interval           = std::max(1u, structure_preconditioner_update);
+    param.update_preconditioner                  = structure_preconditioner_update > 0;
+    param.update_preconditioner_every_time_steps = update_interval;
     param.update_preconditioner_every_newton_iterations = update_interval;
   }
 
@@ -1035,8 +1034,8 @@ private:
 
     PostProcessorData<dim> pp_data;
 
-    pp_data.output_data.time_control_data.is_active        = this->output_parameters.write;
-    pp_data.output_data.time_control_data.start_time       = 0.0;
+    pp_data.output_data.time_control_data.is_active  = this->output_parameters.write;
+    pp_data.output_data.time_control_data.start_time = 0.0;
     pp_data.output_data.time_control_data.trigger_interval =
       output_interval > 0.0 ? output_interval : OUTPUT_INTERVAL_TIME;
     pp_data.output_data.directory          = this->output_parameters.directory + "vtu/";

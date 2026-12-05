@@ -185,7 +185,9 @@ public:
   }
 
   void
-  solve_linear_system(VectorType & solution, VectorType const & rhs, double const time) const override
+  solve_linear_system(VectorType &       solution,
+                      VectorType const & rhs,
+                      double const       time) const override
   {
     AssertThrow(not param.large_deformation,
                 dealii::ExcMessage("Linear grid-deformation problem required."));

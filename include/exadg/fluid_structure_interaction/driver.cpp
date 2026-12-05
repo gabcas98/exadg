@@ -764,8 +764,9 @@ Driver<dim, Number>::setup_optimal_control()
       coupling_structure_to_ale(d0);
     });
   if(oc_parameters.shape_derivative_tangent)
-    oc_problem->set_shape_derivative(std::make_shared<OptimalControl::FluidShapeDerivative<dim, Number>>(
-      fluid, application->fluid->get_boundary_descriptor(), mpi_comm));
+    oc_problem->set_shape_derivative(
+      std::make_shared<OptimalControl::FluidShapeDerivative<dim, Number>>(
+        fluid, application->fluid->get_boundary_descriptor(), mpi_comm));
 
   oc_optimizer =
     std::make_shared<OptimalControl::Optimizer<OptimalControl::InterfaceProblem<dim, Number>>>(

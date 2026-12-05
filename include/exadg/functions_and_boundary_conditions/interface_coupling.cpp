@@ -185,8 +185,8 @@ InterfaceCoupling<rank, dim, Number>::add_transpose(VectorType & dof_vector_src)
       [&](dealii::ArrayView<Number const> const &                                       values,
           typename dealii::Utilities::MPI::RemotePointEvaluation<dim>::CellData const & cell_data) {
         dealii::FEPointEvaluation<n_components, dim, dim, Number> fe_point(*mapping_src,
-                                                                          fe,
-                                                                          dealii::update_values);
+                                                                           fe,
+                                                                           dealii::update_values);
 
         for(unsigned int const i : cell_data.cell_indices())
         {

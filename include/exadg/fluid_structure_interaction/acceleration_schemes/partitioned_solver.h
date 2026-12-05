@@ -426,10 +426,10 @@ PartitionedSolver<dim, Number>::solve(
                 alpha_max = std::max(alpha_max, std::abs(double(a)));
               VectorType step(d);
               step.add(-1.0, d_tilde);
-              pcout << std::scientific << std::setprecision(3) << "IQN-ILS: update with "
-                    << k_all << " columns (" << R->size() << " of this step), max |alpha| = "
-                    << alpha_max << ", |d_new - d_tilde| = " << step.l2_norm()
-                    << ", |d_new| = " << d.l2_norm() << std::defaultfloat << std::endl;
+              pcout << std::scientific << std::setprecision(3) << "IQN-ILS: update with " << k_all
+                    << " columns (" << R->size() << " of this step), max |alpha| = " << alpha_max
+                    << ", |d_new - d_tilde| = " << step.l2_norm() << ", |d_new| = " << d.l2_norm()
+                    << std::defaultfloat << std::endl;
             }
           }
           else // despite reuse, the vectors might be empty
