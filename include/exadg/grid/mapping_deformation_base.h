@@ -29,6 +29,7 @@
 
 // ExaDG
 #include <exadg/grid/mapping_dof_vector.h>
+#include <exadg/time_integration/binary_checkpoint.h>
 #include <exadg/utilities/numbers.h>
 
 namespace ExaDG
@@ -116,6 +117,23 @@ public:
   {
     AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
     return *static_cast<dealii::DoFHandler<dim> const *>(nullptr);
+  }
+
+  /**
+   * Checkpoint of the grid deformation (see BinaryCheckpoint): the displacement of the
+   * grid-deformation problem is written, or read and the grid is moved to it.
+   */
+  void
+  checkpoint(BinaryCheckpoint & archive)
+  {
+    // get_displacement() returns the (non-const) member of the derived class that update()
+    // continues from
+    VectorType & displacement = const_cast<VectorType &>(get_displacement());
+    archive.vector(displacement, "grid displacement");
+    if(archive.is_reading())
+      this->initialize_mapping_from_dof_vector(mapping_undeformed,
+                                               displacement,
+                                               get_displacement_dof_handler());
   }
 
   /**

@@ -123,6 +123,17 @@ private:
   void
   solve_optimal_control() const;
 
+  /*
+   * Checkpoint of the complete state of the optimal-control coupling (FSI/CheckpointWriteTime,
+   * FSI/CheckpointRead): time integrators of fluid and structure, deformed grid, interface problem,
+   * optimizer and the controls of previous time steps. The same function writes and reads.
+   */
+  void
+  checkpoint_optimal_control(bool const                                  write,
+                             VectorType &                                control,
+                             VectorType &                                control_old,
+                             std::deque<std::pair<double, VectorType>> & control_history) const;
+
   // MPI communicator
   MPI_Comm const mpi_comm;
 

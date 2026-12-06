@@ -380,6 +380,10 @@ Driver<dim, Number>::solve() const
     return;
   }
 
+  AssertThrow(not parameters.checkpoint_read and parameters.checkpoint_write_time < 0.0,
+              dealii::ExcMessage("FSI checkpoints are implemented for the optimal-control "
+                                 "coupling only (AccelerationMethod = OptimalControl)."));
+
   set_start_time();
 
   synchronize_time_step_size();
@@ -860,26 +864,42 @@ Driver<dim, Number>::solve_optimal_control() const
 
   synchronize_time_step_size();
 
-  // compute initial acceleration for structural problem with the fluid traction at t_0
-  {
-    coupling_fluid_to_structure(/* end_of_time_step = */ false);
-    structure->time_integrator->compute_initial_acceleration(
-      application->structure->get_parameters().restarted_simulation);
-  }
-
-  // mid-point load of generalized-alpha structures: load of t_0
-  oc_problem->set_midpoint_load(midpoint_alpha_f(),
-                                *structure->pde_operator->get_container_interface_data_neumann());
-
-  // initial control: traction of the fluid at t_0
   VectorType control, control_old, displacement_geometry, displacement_previous;
-  oc_problem->compute_fluid_traction(control, /* end_of_time_step = */ false);
-  control_old = control;
   // converged controls and their times, newest first (ControlExtrapolationOrder >= 2)
   std::deque<std::pair<double, VectorType>> control_history;
-  control_history.emplace_front(fluid->time_integrator->get_time(), control);
   structure->pde_operator->initialize_dof_vector(displacement_geometry);
   structure->pde_operator->initialize_dof_vector(displacement_previous);
+
+  if(parameters.checkpoint_read)
+  {
+    // the mid-point load is allocated here and read from the checkpoint
+    oc_problem->set_midpoint_load(midpoint_alpha_f(),
+                                  *structure->pde_operator->get_container_interface_data_neumann());
+    oc_problem->compute_fluid_traction(control, /* end_of_time_step = */ false);
+    control_old = control;
+    checkpoint_optimal_control(false, control, control_old, control_history);
+    synchronize_time_step_size();
+  }
+  else
+  {
+    // compute initial acceleration for structural problem with the fluid traction at t_0
+    {
+      coupling_fluid_to_structure(/* end_of_time_step = */ false);
+      structure->time_integrator->compute_initial_acceleration(
+        application->structure->get_parameters().restarted_simulation);
+    }
+
+    // mid-point load of generalized-alpha structures: load of t_0
+    oc_problem->set_midpoint_load(midpoint_alpha_f(),
+                                  *structure->pde_operator->get_container_interface_data_neumann());
+
+    // initial control: traction of the fluid at t_0
+    oc_problem->compute_fluid_traction(control, /* end_of_time_step = */ false);
+    control_old = control;
+    control_history.emplace_front(fluid->time_integrator->get_time(), control);
+  }
+
+  bool checkpoint_written = false;
 
   bool verify       = oc_parameters.verify_derivatives;
   bool verify_shape = oc_parameters.shape_derivative_diagnostics;
@@ -1093,7 +1113,60 @@ Driver<dim, Number>::solve_optimal_control() const
 
     if(application->fluid->get_parameters().adaptive_time_stepping)
       synchronize_time_step_size();
+
+    if(not checkpoint_written and parameters.checkpoint_write_time >= 0.0 and
+       fluid->time_integrator->get_time() >= parameters.checkpoint_write_time - 1.e-12)
+    {
+      checkpoint_optimal_control(true, control, control_old, control_history);
+      checkpoint_written = true;
+    }
   }
+}
+
+template<int dim, typename Number>
+void
+Driver<dim, Number>::checkpoint_optimal_control(
+  bool const                                  write,
+  VectorType &                                control,
+  VectorType &                                control_old,
+  std::deque<std::pair<double, VectorType>> & control_history) const
+{
+  dealii::Timer timer;
+
+  BinaryCheckpoint archive(parameters.checkpoint_file, mpi_comm, write);
+
+  // coupling: controls of previous time steps (extrapolation) and the step counter
+  archive.scalar(oc_time_steps, "time steps of the coupling");
+  archive.vector(control, "control");
+  archive.vector(control_old, "previous control");
+  std::uint64_t n = control_history.size();
+  archive.scalar(n, "control history (size)");
+  if(archive.is_reading())
+    control_history.assign(n, std::make_pair(0.0, control));
+  for(auto & entry : control_history)
+  {
+    archive.scalar(entry.first, "control history time");
+    archive.vector(entry.second, "control history");
+  }
+
+  // single-field solvers and the deformed grid of the fluid
+  fluid->time_integrator->checkpoint(archive);
+  fluid->ale_mapping->checkpoint(archive);
+  if(archive.is_reading())
+    fluid->helpers_ale->update_pde_operator_after_grid_motion();
+  structure->time_integrator->checkpoint(archive);
+
+  // optimal-control coupling
+  oc_problem->checkpoint(archive);
+  oc_optimizer->checkpoint(archive);
+
+  if(not parameters.monitor_point.empty())
+    oc_last_control = control;
+
+  pcout << std::endl
+        << "FSI checkpoint " << (write ? "written" : "read") << " at t = " << std::scientific
+        << std::setprecision(6) << fluid->time_integrator->get_time() << std::defaultfloat << " ("
+        << parameters.checkpoint_file << ", " << timer.wall_time() << " s)" << std::endl;
 }
 
 template<int dim, typename Number>

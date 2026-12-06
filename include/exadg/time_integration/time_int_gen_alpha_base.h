@@ -79,6 +79,13 @@ public:
     return gamma / (beta * this->get_time_step_size() * (1.0 - alpha_f));
   }
 
+  void
+  checkpoint(BinaryCheckpoint & archive) override
+  {
+    TimeIntBase::checkpoint(archive);
+    archive.scalar(time_step, "time step size");
+  }
+
 protected:
   /*
    * Computes the finite element vector corresponding to the *remainder* of the acceleration term,

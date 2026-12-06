@@ -38,6 +38,7 @@
 
 // ExaDG
 #include <exadg/fluid_structure_interaction/optimal_control/parameters.h>
+#include <exadg/time_integration/binary_checkpoint.h>
 
 namespace ExaDG
 {
@@ -140,6 +141,64 @@ public:
       qn_relaxation(param.qn_initial_relaxation),
       active_method(param.method)
   {
+  }
+
+  /*
+   * Checkpoint (see BinaryCheckpoint) of the state carried from one solve to the next: method,
+   * damping and radius, secant histories of the secant and L-BFGS methods, recycled pairs of
+   * previous time steps and the adaptive parameters of the model steps.
+   */
+  void
+  checkpoint(BinaryCheckpoint & archive)
+  {
+    VectorType like;
+    problem.initialize_vector(like);
+
+    auto pairs = [&](auto & list, std::string const & name) {
+      std::uint64_t n = list.size();
+      archive.scalar(n, name + " (size)");
+      if(archive.is_reading())
+        list.assign(n, std::make_pair(like, like));
+      unsigned int i = 0;
+      for(auto & pair : list)
+      {
+        archive.vector(pair.first, name + " [" + std::to_string(i) + "].first");
+        archive.vector(pair.second, name + " [" + std::to_string(i++) + "].second");
+      }
+    };
+    auto pair_history = [&](auto & history, std::string const & name) {
+      std::uint64_t n = history.size();
+      archive.scalar(n, name + " (size)");
+      if(archive.is_reading())
+        history.resize(n);
+      unsigned int i = 0;
+      for(auto & list : history)
+        pairs(list, name + " {" + std::to_string(i++) + "}");
+    };
+    auto vector_history = [&](auto & history, std::string const & name) {
+      std::uint64_t n = history.size();
+      archive.scalar(n, name + " (size)");
+      if(archive.is_reading())
+        history.resize(n);
+      unsigned int i = 0;
+      for(auto & list : history)
+        archive.vectors(list, like, name + " {" + std::to_string(i++) + "}");
+    };
+
+    archive.scalar(active_method, "method");
+    archive.scalar(lm_lambda, "Levenberg-Marquardt parameter");
+    archive.scalar(tr_radius, "trust-region radius");
+    archive.scalar(qn_relaxation, "secant relaxation");
+    archive.scalar(qn_last_initial_norm, "secant initial mismatch");
+    archive.scalar(model_success_rate, "model step success rate");
+    archive.scalar(model_solves_since_probe, "model step probe counter");
+    vector_history(qn_history_G, "secant history G");
+    vector_history(qn_history_M, "secant history M");
+    archive.vectors(lbfgs_s, like, "L-BFGS s");
+    archive.vectors(lbfgs_y, like, "L-BFGS y");
+    pair_history(recycle_history, "recycled tangent pairs");
+    pair_history(adjoint_history, "recycled adjoint pairs");
+    pairs(cg_pairs, "CG pairs");
   }
 
   // change the method between two solves (e.g. a method schedule in time); the state that is

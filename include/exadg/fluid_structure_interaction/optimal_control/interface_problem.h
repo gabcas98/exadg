@@ -1164,6 +1164,27 @@ public:
    * (1 - alpha_f) j g + alpha_f (j g)_n. set_previous_load() sets the load of t_n (initial
    * acceleration), finish_time_step() takes the load of the returned control as the new (j g)_n.
    */
+  /*
+   * Checkpoint (see BinaryCheckpoint) of the state carried from one time step to the next: the
+   * interface load of t_n of a generalized-alpha structure (mid-point load). The preconditioners
+   * built from the operators (frozen Jacobian, coarse space) are rebuilt after reading.
+   */
+  void
+  checkpoint(BinaryCheckpoint & archive)
+  {
+    archive.scalar(load_alpha_f, "mid-point load factor");
+    std::uint8_t has_load = structure_load_n ? 1 : 0;
+    archive.scalar(has_load, "mid-point load available");
+    if(has_load)
+    {
+      AssertThrow(structure_load_n.get(),
+                  dealii::ExcMessage("Checkpoint: set the mid-point load before reading."));
+      structure_load_n->checkpoint(archive);
+    }
+    if(archive.is_reading())
+      request_preconditioner_update();
+  }
+
   void
   set_midpoint_load(double const alpha_f, Container const & load_n)
   {

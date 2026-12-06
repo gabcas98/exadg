@@ -117,7 +117,32 @@ public:
   bool
   print_solver_info() const final;
 
+  /*
+   * Checkpoint (see BinaryCheckpoint): time, time step sizes, grid coordinates of the ALE
+   * formulation, convective terms and the solution vectors of the derived class.
+   */
+  void
+  checkpoint(BinaryCheckpoint & archive) final
+  {
+    TimeIntBDFBase::checkpoint(archive);
+    archive.vectors(vec_convective_term, convective_term_np, "fluid convective terms");
+    archive.vector(convective_term_np, "fluid convective term np");
+    archive.vectors(vec_grid_coordinates, grid_coordinates_np, "fluid grid coordinates");
+    archive.vector(grid_coordinates_np, "fluid grid coordinates np");
+    archive.vector(grid_velocity, "fluid grid velocity");
+    checkpoint_solution(archive);
+  }
+
 protected:
+  virtual void
+  checkpoint_solution(BinaryCheckpoint & archive)
+  {
+    (void)archive;
+    AssertThrow(false,
+                dealii::ExcMessage("Checkpoint not implemented for this incompressible "
+                                   "Navier-Stokes solver."));
+  }
+
   void
   allocate_vectors() override;
 

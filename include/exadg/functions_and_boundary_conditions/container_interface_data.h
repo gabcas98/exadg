@@ -32,6 +32,7 @@
 
 // ExaDG
 #include <exadg/matrix_free/integrators.h>
+#include <exadg/time_integration/binary_checkpoint.h>
 #include <exadg/utilities/tensor_utilities.h>
 
 namespace ExaDG
@@ -153,6 +154,18 @@ public:
   get_array_solution(quad_index const & q_index) const
   {
     return map_solution.find(q_index)->second;
+  }
+
+  /*
+   * Checkpoint of the values (see BinaryCheckpoint), for a container that has been set up like
+   * the one that was written.
+   */
+  void
+  checkpoint(BinaryCheckpoint & archive)
+  {
+    for(auto const q_index : quad_indices)
+      archive.scalars(map_solution.find(q_index)->second,
+                      "interface data " + std::to_string(q_index));
   }
 
   void

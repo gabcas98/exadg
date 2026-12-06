@@ -104,7 +104,10 @@ struct Parameters
       update_fluid_pressure(true),
       monitor_point(""),
       traction_evaluation(TractionEvaluation::Flux),
-      generalized_alpha_load(GeneralizedAlphaLoad::MidPoint)
+      generalized_alpha_load(GeneralizedAlphaLoad::MidPoint),
+      checkpoint_write_time(-1.0),
+      checkpoint_read(false),
+      checkpoint_file("output/fsi_checkpoint")
   {
   }
 
@@ -196,6 +199,25 @@ struct Parameters
                         "(t_{n+1} at the mid point).",
                         Patterns::Enum<GeneralizedAlphaLoad>(),
                         false);
+      prm.add_parameter("CheckpointWriteTime",
+                        checkpoint_write_time,
+                        "Write a checkpoint of the complete state after the first time step that "
+                        "reaches this time (negative: never). Optimal-control coupling only.",
+                        dealii::Patterns::Double(),
+                        false);
+      prm.add_parameter("CheckpointRead",
+                        checkpoint_read,
+                        "Continue from the checkpoint CheckpointFile instead of the initial "
+                        "conditions. Requires the same discretization, the same parameters of the "
+                        "single-field solvers and the same number of MPI processes as the run that "
+                        "wrote it; the end time and the coupling method may differ.",
+                        dealii::Patterns::Bool(),
+                        false);
+      prm.add_parameter("CheckpointFile",
+                        checkpoint_file,
+                        "Checkpoint file name (one file per MPI process, with the rank appended).",
+                        dealii::Patterns::Anything(),
+                        false);
     }
     prm.leave_subsection();
   }
@@ -226,6 +248,11 @@ struct Parameters
 
   TractionEvaluation   traction_evaluation;
   GeneralizedAlphaLoad generalized_alpha_load;
+
+  // checkpoint of the complete state (same discretization and number of processes)
+  double      checkpoint_write_time;
+  bool        checkpoint_read;
+  std::string checkpoint_file;
 };
 
 } // namespace FSI
