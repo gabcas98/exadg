@@ -297,7 +297,6 @@ public:
     native_tangent_step           = param.native_tangent_step;
     full_state_tangent_step       = param.full_state_tangent_step;
     shape_derivative_tangent      = param.shape_derivative_tangent;
-    shape_check_pending           = param.shape_derivative_tangent and param.verify_derivatives;
     area_ratio_from_state         = param.area_ratio_from_state;
     surrogate_diagnostics_enabled = param.surrogate_diagnostics;
     tangent_initial_guess         = param.tangent_initial_guess;
@@ -1132,6 +1131,14 @@ public:
   }
 
   // transpose: dd_bar = E_ale^T x_bar (data of d0 restored)
+  // check the shape terms of the tangent and the adjoint at their next application (called with
+  // VerifyDerivatives at VerifyDerivativesTime)
+  void
+  request_shape_check() const
+  {
+    shape_check_pending = shape_derivative_tangent;
+  }
+
   void
   set_ale_perturbation_transpose(
     std::function<void(VectorType &, VectorType const &, VectorType const &)> const & function)

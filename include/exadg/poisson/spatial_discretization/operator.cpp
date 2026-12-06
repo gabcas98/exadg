@@ -473,6 +473,84 @@ Operator<dim, n_components, Number>::solve(VectorType &       sol,
 }
 
 template<int dim, int n_components, typename Number>
+void
+Operator<dim, n_components, Number>::solve_linear_transpose_dirichlet_cached(
+  VectorType const & x_bar,
+  double const       time) const
+{
+  AssertThrow(param.spatial_discretization == SpatialDiscretization::CG,
+              dealii::ExcMessage("Transpose of the Dirichlet data map: CG only."));
+
+  if constexpr(n_components == dim)
+  {
+    // q = [A_FF^{-1} x_bar_F; 0], with x_bar in the layout of this operator
+    VectorType xb, q, t;
+    initialize_dof_vector(xb);
+    xb.copy_locally_owned_data_from(x_bar);
+    VectorType r(xb);
+    initialize_dof_vector(q);
+    initialize_dof_vector(t);
+    laplace_operator.set_time(time);
+    laplace_operator.set_constrained_dofs_to_zero(r);
+    iterative_solver->solve(q, r);
+    laplace_operator.set_constrained_dofs_to_zero(q);
+
+    // b_bar = x_bar - A q (all rows, the constrained ones are needed)
+    laplace_operator.evaluate_add_unconstrained(t, q);
+    xb.add(-1.0, t);
+    xb.zero_out_ghost_values();
+
+    // Phi^T b_bar: the faces in reverse order of set_inhomogeneous_constrained_values(), each
+    // face reads the dual values of its nodes, which it overwrites in the forward (consumed); a
+    // node shared by two lanes of one face batch takes the value of the last lane in the forward,
+    // hence the lanes in reverse order, one at a time
+    auto & container = *interface_data_dirichlet_cached;
+    container.set_zero();
+    unsigned int const dof     = get_dof_index();
+    unsigned int const quad    = get_quad_index_gauss_lobatto();
+    unsigned int const n_inner = matrix_free->n_inner_face_batches();
+    dealii::FEFaceEvaluation<dim, -1, 0, n_components, Number> integrator(*matrix_free,
+                                                                          true,
+                                                                          dof,
+                                                                          quad);
+    for(unsigned int face = n_inner + matrix_free->n_boundary_face_batches(); face-- > n_inner;)
+    {
+      if(boundary_descriptor->get_boundary_type(matrix_free->get_boundary_id(face)) !=
+         BoundaryType::DirichletCached)
+        continue;
+      integrator.reinit(face);
+      unsigned int const local_face = matrix_free->get_face_info(face).interior_face_no;
+      auto const &       nodal =
+        matrix_free->get_shape_info(dof, quad).face_to_cell_index_nodal[local_face];
+      for(unsigned int v = matrix_free->n_active_entries_per_face_batch(face); v-- > 0;)
+      {
+        integrator.read_dof_values_plain(xb);
+        for(unsigned int q_point = 0; q_point < integrator.n_q_points; ++q_point)
+        {
+          auto                           value = integrator.get_dof_value(nodal[q_point]);
+          dealii::Tensor<1, dim, double> g;
+          for(unsigned int d = 0; d < dim; ++d)
+          {
+            g[d]        = value[d][v];
+            value[d][v] = 0.0;
+          }
+          container.set_data(quad, face, q_point, v, g);
+          integrator.submit_dof_value(value, nodal[q_point]);
+        }
+        integrator.set_dof_values_plain(xb);
+        xb.zero_out_ghost_values();
+      }
+    }
+  }
+  else
+  {
+    (void)x_bar;
+    (void)time;
+    AssertThrow(false, dealii::ExcMessage("Transpose of the Dirichlet data map: dim components."));
+  }
+}
+
+template<int dim, int n_components, typename Number>
 std::shared_ptr<dealii::MatrixFree<dim, Number> const>
 Operator<dim, n_components, Number>::get_matrix_free() const
 {

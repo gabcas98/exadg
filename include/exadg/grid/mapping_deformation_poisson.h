@@ -157,6 +157,12 @@ public:
   }
 
   void
+  solve_linear_system_transpose(VectorType const & x_bar, double const time) const override
+  {
+    pde_operator->solve_linear_transpose_dirichlet_cached(x_bar, time);
+  }
+
+  void
   print_iterations() const override
   {
     std::vector<std::string> names;

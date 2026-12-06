@@ -165,6 +165,10 @@ public:
                         ale_rel_tol,
                         "Relative tolerance of the linear solver of the ALE mesh motion.",
                         dealii::Patterns::Double(0.0));
+      prm.add_parameter("UpwindFactor",
+                        upwind_factor,
+                        "Upwind factor of the convective flux (0: central flux).",
+                        dealii::Patterns::Double(0.0));
       prm.add_parameter("StructureDensity",
                         DENSITY_STRUCTURE_OVERRIDE,
                         "Density of the structure; 0: default value.",
@@ -184,6 +188,7 @@ private:
   bool                          coupled_schur_direct = false;
   double                        fluid_rel_tol        = REL_TOL;
   double                        ale_rel_tol          = REL_TOL;
+  double                        upwind_factor        = 1.0;
   IncNS::MomentumPreconditioner coupled_velocity_preconditioner =
     IncNS::MomentumPreconditioner::InverseMassMatrix;
   IncNS::SchurComplementPreconditioner coupled_schur_preconditioner =
@@ -249,7 +254,7 @@ private:
     param.degree_p                    = DegreePressure::MixedOrder;
 
     // convective term
-    param.upwind_factor = 1.0;
+    param.upwind_factor = upwind_factor;
 
     // viscous term
     param.IP_formulation_viscous = InteriorPenaltyFormulation::SIPG;

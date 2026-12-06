@@ -708,12 +708,14 @@ struct Parameters
                         "in the first time step.",
                         dealii::Patterns::Bool(),
                         false);
-      prm.add_parameter("VerifyDerivativesTime",
-                        verify_derivatives_time,
-                        "VerifyDerivatives in the first time step that starts at or after this "
-                        "time.",
-                        dealii::Patterns::Double(0.0),
-                        false);
+      prm.add_parameter(
+        "VerifyDerivativesTime",
+        verify_derivatives_time,
+        "VerifyDerivatives and ShapeDerivativeDiagnostics in the first time step that "
+        "starts at or after this "
+        "time.",
+        dealii::Patterns::Double(0.0),
+        false);
       prm.add_parameter("ShapeDerivativeDiagnostics",
                         shape_derivative_diagnostics,
                         "Verify the analytic shape derivatives of the fluid forms against central "
