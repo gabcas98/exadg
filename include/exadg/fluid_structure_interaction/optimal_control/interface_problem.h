@@ -3452,8 +3452,17 @@ private:
       return kernel->calculate_flux_nonlinear_boundary(
         u_m, u_p, n, u_grid, IncNS::BoundaryTypeU::Dirichlet);
     };
-    // exact for the (piecewise quadratic) flux unless the kink of |u.n| is crossed
-    vector const flux_derivative = (flux(g0 + h * dg) - flux(g0 - h * dg)) / (Number(2.0) * h);
+    // Jacobian of the flux by central differences along the unit vectors, applied to dg. The
+    // difference quotient along dg itself is not linear in dg where the upwind term |(u - w).n|
+    // has its kink, which is the case on the interface ((u - w).n ~ 0 for the no-slip data). With
+    // fixed columns, D is linear and the transpose (which uses the same columns) is exact.
+    vector flux_derivative;
+    for(unsigned int d = 0; d < dim; ++d)
+    {
+      vector e;
+      e[d] = scalar(1.0);
+      flux_derivative += dg[d] * ((flux(g0 + h * e) - flux(g0 - h * e)) / (Number(2.0) * h));
+    }
     return -flux_derivative; // rhs -= C
   }
 
