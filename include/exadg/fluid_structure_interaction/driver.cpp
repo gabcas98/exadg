@@ -1114,8 +1114,10 @@ Driver<dim, Number>::solve_optimal_control() const
     if(application->fluid->get_parameters().adaptive_time_stepping)
       synchronize_time_step_size();
 
+    // half a time step of slack: the time accumulates round-off over many steps
     if(not checkpoint_written and parameters.checkpoint_write_time >= 0.0 and
-       fluid->time_integrator->get_time() >= parameters.checkpoint_write_time - 1.e-12)
+       fluid->time_integrator->get_time() >=
+         parameters.checkpoint_write_time - 0.5 * fluid->time_integrator->get_time_step_size())
     {
       checkpoint_optimal_control(true, control, control_old, control_history);
       checkpoint_written = true;
