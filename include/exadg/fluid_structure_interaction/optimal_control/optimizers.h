@@ -221,6 +221,12 @@ public:
     lbfgs_s.clear();
     lbfgs_y.clear();
 
+    // the radius (damping) carried over from the previous solve is an upper (lower) bound only:
+    // a radius that collapsed in a hard solve would otherwise restrict all later solves to
+    // negligible steps
+    tr_radius = std::max(tr_radius, param.tr_radius_initial);
+    lm_lambda = std::min(lm_lambda, param.lm_lambda_initial);
+
     VectorType m, r, d, trial_g, trial_m;
     problem.initialize_vector(m);
     problem.initialize_vector(r);
@@ -1308,6 +1314,15 @@ private:
     return false;
   }
 
+  // below the machine-precision level of the cost (MachinePrecisionAcceptance): the reduction
+  // ratio of the trust-region and Levenberg-Marquardt steps is dominated by round-off there
+  bool
+  at_noise_level(double const J_trial, VectorType const & trial_m) const
+  {
+    return acceptance_norm > 0.0 and std::isfinite(J_trial) and
+           norm_mismatch(trial_m) <= acceptance_norm;
+  }
+
   /*
    * CG in the M inner product for (H + shift I) x = b, started from x = 0. Stops at relative
    * residual eta or after krylov_max_iterations.
@@ -1909,6 +1924,14 @@ private:
       double const rho     = (J - J_trial) / pred;
       double const d_norm  = std::sqrt(std::max(0.0, quadratic_form(G, y)));
 
+      if(at_noise_level(J_trial, trial_m))
+      {
+        g = trial_g;
+        m = trial_m;
+        J = J_trial;
+        save_linearization();
+        return true;
+      }
       if(std::isfinite(J_trial) and rho > param.tr_eta)
       {
         g = trial_g;
@@ -1965,6 +1988,14 @@ private:
       double const J_trial = evaluate(trial_m, trial_g);
       double const rho     = pred > 0.0 ? (J - J_trial) / pred : -1.0;
 
+      if(at_noise_level(J_trial, trial_m))
+      {
+        g = trial_g;
+        m = trial_m;
+        J = J_trial;
+        save_linearization();
+        return true;
+      }
       if(std::isfinite(J_trial) and rho > param.tr_eta)
       {
         g = trial_g;
@@ -2117,6 +2148,14 @@ private:
       double const J_trial = evaluate(trial_m, trial_g);
       double const rho     = (J - J_trial) / pred;
 
+      if(at_noise_level(J_trial, trial_m))
+      {
+        g = trial_g;
+        m = trial_m;
+        J = J_trial;
+        save_linearization();
+        return true;
+      }
       if(std::isfinite(J_trial) and rho > param.tr_eta)
       {
         g = trial_g;
