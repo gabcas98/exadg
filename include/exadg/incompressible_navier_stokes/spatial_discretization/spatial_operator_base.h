@@ -23,6 +23,8 @@
 #define EXADG_INCOMPRESSIBLE_NAVIER_STOKES_SPATIAL_DISCRETIZATION_SPATIAL_OPERATOR_BASE_H_
 
 // deal.II
+#include <array>
+
 #include <deal.II/fe/fe_dgq.h>
 #include <deal.II/fe/fe_raviart_thomas.h>
 #include <deal.II/fe/fe_simplex_p.h>
@@ -161,15 +163,15 @@ public:
   unsigned int
   get_quad_index_pressure() const;
 
-protected:
-  unsigned int
-  get_dof_index_velocity_scalar() const;
-
   unsigned int
   get_quad_index_velocity_overintegration() const;
 
   unsigned int
   get_quad_index_velocity_nodal_points() const;
+
+protected:
+  unsigned int
+  get_dof_index_velocity_scalar() const;
 
   unsigned int
   get_quad_index_pressure_nodal_points() const;
@@ -211,6 +213,60 @@ public:
   // Multiphysics coupling via "Cached" boundary conditions
   std::shared_ptr<ContainerInterfaceData<1, dim, double>>
   get_container_interface_data();
+
+  // Scale the tolerances of the linear solvers of the fluid step (1 = parameters as specified)
+  virtual void
+  set_solver_tolerance_factor(double const factor) const
+  {
+    if(projection_solver)
+      projection_solver->set_tolerance_factor(factor);
+  }
+
+  // Runtime absolute tolerances (0: as specified) of the linear solvers of a projection-type step:
+  // pressure Poisson, momentum (viscous), projection (penalty) solver
+  virtual void
+  set_solver_absolute_tolerances(std::array<double, 3> const & tolerances) const
+  {
+    if(projection_solver)
+      projection_solver->set_absolute_tolerance(tolerances[2]);
+  }
+
+  // norms of the initial residuals of the last solves of these solvers
+  virtual std::array<double, 3>
+  get_solver_initial_residuals() const
+  {
+    return {{0.0, 0.0, projection_solver ? projection_solver->get_last_initial_residual() : 0.0}};
+  }
+
+  // Access to the operator kernels and parameters (e.g. for the transposes of boundary terms
+  // needed by adjoint-based coupling schemes)
+  std::shared_ptr<Operators::ViscousKernel<dim, Number>>
+  get_viscous_kernel() const
+  {
+    return viscous_kernel;
+  }
+
+  std::shared_ptr<Operators::ConvectiveKernel<dim, Number>>
+  get_convective_kernel() const
+  {
+    return convective_kernel;
+  }
+
+  std::shared_ptr<Operators::ContinuityPenaltyKernel<dim, Number>>
+  get_continuity_penalty_kernel() const
+  {
+    return conti_penalty_kernel;
+  }
+
+  Parameters const &
+  get_parameters() const
+  {
+    return param;
+  }
+
+  // Interface data for NeumannCached boundary conditions (prescribed h = F(u)*n)
+  std::shared_ptr<ContainerInterfaceData<1, dim, double>>
+  get_container_interface_data_neumann() const;
 
   void
   set_velocity_ptr(VectorType const & velocity) const;
@@ -269,10 +325,61 @@ public:
 
   // FSI: coupling fluid -> structure
   // fills a DoF-vector (velocity) with values of traction on fluid-structure interface
+  // (force per area of the interface on the fluid, kinematic quantities multiplied by the density;
+  // the traction acting on the structure is the negative)
   void
   interpolate_stress_bc(VectorType &       stress,
                         VectorType const & velocity,
                         VectorType const & pressure) const;
+
+  /*
+   * Traction evaluation on DirichletCached boundaries (FSI): false = Cauchy traction of the fluid
+   * solution at the face nodes; true = in addition the penalty terms of the numerical fluxes
+   * through which the Dirichlet data g act on the momentum equation (viscous interior penalty with
+   * the mirror principle, continuity penalty with boundary data), i.e. the boundary force of the
+   * discrete momentum equation. The data g are read from the DirichletCached container, so that the
+   * map (u, p, g) -> traction is linear (the penalty parameters are frozen).
+   */
+  void
+  set_interface_traction_flux(bool const flux)
+  {
+    interface_traction_flux = flux;
+  }
+
+  bool
+  get_interface_traction_flux() const
+  {
+    return interface_traction_flux;
+  }
+
+  // the continuity penalty with boundary data acts on the interface velocity
+  bool
+  use_continuity_penalty_in_traction() const
+  {
+    return param.use_continuity_penalty and param.continuity_penalty_use_boundary_data and
+           conti_penalty_kernel.get() != nullptr;
+  }
+
+  /*
+   * Penalty part of the boundary force density on the fluid (kinematic) at a quadrature point of a
+   * DirichletCached face, for the interior value u_m and the Dirichlet data g (mirror principle
+   * u_p = -u_m + 2 g): the interior penalty term of the viscous value flux minus the continuity
+   * penalty flux. The kernels have to be initialized for the face (reinit_boundary_face).
+   */
+  vector
+  interface_penalty_flux(vector const & u_m,
+                         vector const & g,
+                         vector const & normal,
+                         scalar const & viscosity,
+                         bool const     continuity_penalty) const
+  {
+    vector const zero;
+    vector const u_p = -u_m + 2.0 * g;
+    vector       f = viscous_kernel->calculate_value_flux(zero, zero, u_m, u_p, normal, viscosity);
+    if(continuity_penalty)
+      f -= conti_penalty_kernel->calculate_flux(u_m, u_p, normal);
+    return f;
+  }
 
   /*
    * Time step calculation.
@@ -558,6 +665,7 @@ private:
    * Interface coupling
    */
   std::shared_ptr<ContainerInterfaceData<1, dim, double>> interface_data_dirichlet_cached;
+  std::shared_ptr<ContainerInterfaceData<1, dim, double>> interface_data_neumann_cached;
 
 protected:
   /*
@@ -656,6 +764,9 @@ private:
   initialize_dirichlet_cached_bc();
 
   void
+  initialize_neumann_cached_bc();
+
+  void
   initialize_operators(std::string const & dof_index_temperature);
 
   void
@@ -685,6 +796,8 @@ private:
                                             VectorType &                            dst,
                                             VectorType const &                      src,
                                             Range const & face_range) const;
+
+  bool interface_traction_flux = false;
 
   // Interpolation of stress requires velocity and pressure, but the MatrixFree interface
   // only provides one argument, so we store pointers to have access to both velocity and

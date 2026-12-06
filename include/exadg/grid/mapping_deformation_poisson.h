@@ -128,6 +128,40 @@ public:
   /**
    * Prints information on iteration counts.
    */
+  VectorType const &
+  get_displacement() const override
+  {
+    return displacement;
+  }
+
+  dealii::DoFHandler<dim> const &
+  get_displacement_dof_handler() const override
+  {
+    return pde_operator->get_dof_handler();
+  }
+
+  void
+  compute_linear_rhs(VectorType & rhs, double const time) const override
+  {
+    pde_operator->initialize_dof_vector(rhs);
+    pde_operator->rhs(rhs, time);
+  }
+
+  void
+  solve_linear_system(VectorType &       solution,
+                      VectorType const & rhs,
+                      double const       time) const override
+  {
+    pde_operator->initialize_dof_vector(solution);
+    pde_operator->solve(solution, rhs, time);
+  }
+
+  void
+  solve_linear_system_transpose(VectorType const & x_bar, double const time) const override
+  {
+    pde_operator->solve_linear_transpose_dirichlet_cached(x_bar, time);
+  }
+
   void
   print_iterations() const override
   {

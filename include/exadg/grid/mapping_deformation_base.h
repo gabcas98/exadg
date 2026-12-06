@@ -99,11 +99,96 @@ public:
     AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
   }
 
+  /**
+   * Displacement dof vector of the grid deformation and the dealii::DoFHandler it belongs to
+   * (shape derivatives: the grid is moved by a given displacement without solving the
+   * grid-deformation problem).
+   */
+  virtual VectorType const &
+  get_displacement() const
+  {
+    AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
+    return dummy;
+  }
+
+  virtual dealii::DoFHandler<dim> const &
+  get_displacement_dof_handler() const
+  {
+    AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
+    return *static_cast<dealii::DoFHandler<dim> const *>(nullptr);
+  }
+
+  /**
+   * Moves the grid by the given displacement (no solve). The displacement of the
+   * grid-deformation problem itself is not changed, so that update() continues from it.
+   */
+  void
+  set_grid_displacement(VectorType const & displacement)
+  {
+    this->initialize_mapping_from_dof_vector(mapping_undeformed,
+                                             displacement,
+                                             get_displacement_dof_handler());
+  }
+
+  /**
+   * Grid coordinates (in the space of dof_handler, see fill_grid_coordinates_vector()) of the grid
+   * with the given displacement, without changing this mapping. Affine in the displacement.
+   */
+  void
+  fill_grid_coordinates_of_displacement(VectorType &                    grid_coordinates,
+                                        VectorType const &              displacement,
+                                        dealii::DoFHandler<dim> const & dof_handler) const
+  {
+    MappingDoFVector<dim, Number> mapping(this->get_mapping_q_cache()->get_degree());
+    mapping.initialize_mapping_from_dof_vector(mapping_undeformed,
+                                               displacement,
+                                               get_displacement_dof_handler());
+    mapping.fill_grid_coordinates_vector(grid_coordinates, dof_handler);
+  }
+
+  /**
+   * Linear grid-deformation problems (shape derivatives): right-hand side with the current
+   * boundary data, and the solution of the linear system for a given right-hand side. The grid is
+   * not changed.
+   */
+  virtual void
+  compute_linear_rhs(VectorType & rhs, double const time) const
+  {
+    (void)rhs;
+    (void)time;
+    AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
+  }
+
+  virtual void
+  solve_linear_system(VectorType & solution, VectorType const & rhs, double const time) const
+  {
+    (void)solution;
+    (void)rhs;
+    (void)time;
+    AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
+  }
+
+  /**
+   * Transpose of the linear map from the DirichletCached boundary data to the solution of the
+   * linear grid-deformation problem: the container of the boundary data is overwritten by the dual
+   * of the data for the dual solution x_bar.
+   */
+  virtual void
+  solve_linear_system_transpose(VectorType const & x_bar, double const time) const
+  {
+    (void)x_bar;
+    (void)time;
+    AssertThrow(false, dealii::ExcMessage("Has to be overwritten by derived classes."));
+  }
+
 protected:
   /**
    * mapping describing undeformed reference state
    */
   std::shared_ptr<dealii::Mapping<dim> const> mapping_undeformed;
+
+private:
+  VectorType dummy;
 };
 
 } // namespace ExaDG
