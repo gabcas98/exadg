@@ -1146,6 +1146,26 @@ Operator<dim, Number>::solve_linear(VectorType &       sol,
 
 template<int dim, typename Number>
 void
+Operator<dim, Number>::solve_linear_static(VectorType &       sol,
+                                           VectorType const & rhs,
+                                           double const       time) const
+{
+  AssertThrow(not param.large_deformation,
+              dealii::ExcMessage("solve_linear_static: linear problems only."));
+  if(param.preconditioner == Preconditioner::Direct)
+  {
+    update_elasticity_operator(compute_scaling_factor_mass(0.0, 0.0), time);
+    linear_solver->update_preconditioner(false);
+    preconditioner->vmult(sol, rhs);
+    elasticity_operator_linear.set_time(time);
+    elasticity_operator_linear.set_inhomogeneous_constrained_values(sol);
+  }
+  else
+    solve_linear(sol, rhs, 0.0, 0.0, time, false);
+}
+
+template<int dim, typename Number>
+void
 Operator<dim, Number>::solve_linear_transpose_dirichlet_cached(VectorType const & x_bar,
                                                                double const       time) const
 {
@@ -1163,7 +1183,10 @@ Operator<dim, Number>::solve_linear_transpose_dirichlet_cached(VectorType const 
   elasticity_operator_linear.set_constrained_dofs_to_zero(r);
   update_elasticity_operator(compute_scaling_factor_mass(0.0, 0.0), time);
   linear_solver->update_preconditioner(false);
-  linear_solver->solve(q, r);
+  if(param.preconditioner == Preconditioner::Direct)
+    preconditioner->vmult(q, r); // exact inverse, see solve_linear_static()
+  else
+    linear_solver->solve(q, r);
   elasticity_operator_linear.set_constrained_dofs_to_zero(q);
 
   // b_bar = x_bar - A q (all rows, the constrained ones are needed)

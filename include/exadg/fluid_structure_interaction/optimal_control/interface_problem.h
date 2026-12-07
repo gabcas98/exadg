@@ -2913,9 +2913,13 @@ private:
     initialize_vector(traction_shape);
     if(dd.linfty_norm() == 0.0)
       return;
-    VectorType dx, dX, dW;
+    VectorType    dx, dX, dW;
+    dealii::Timer timer_shape;
     ale_perturbation(dx, dd, linearization_displacement);
+    time_shape_parts[0] += timer_shape.wall_time();
+    timer_shape.restart();
     shape_derivative->grid_perturbation_from_displacement(dX, dW, dx);
+    time_shape_parts[1] += timer_shape.wall_time();
     if(shape_check_pending)
     {
       // the cheap representation against the grid moves
@@ -2983,11 +2987,14 @@ private:
       check_grid_perturbation_transpose(dd, dx);
       shape_check_pending = false;
     }
+    timer_shape.restart();
     BlockVectorType r;
     operator_coupled->initialize_block_vector_velocity_pressure(r);
     shape_derivative->residual_derivative(r.block(0), r.block(1), state, dX, dW);
     rhs_fluid.add(-1.0, r);
+    time_shape_parts[2] += timer_shape.wall_time();
 
+    timer_shape.restart();
     VectorType stress, rhs;
     shape_derivative->traction_derivative(
       stress, shape_fluid_velocity, shape_fluid_pressure, native_extrapolated_velocity, dX);
@@ -2995,6 +3002,7 @@ private:
     initialize_vector(rhs);
     traction_load(rhs, stress);
     solve_mass(structure_space, traction_shape, rhs);
+    time_shape_parts[3] += timer_shape.wall_time();
   }
 
   /*
@@ -5032,6 +5040,9 @@ public:
   mutable double time_tangent_fluid     = 0.0;
   // analytic fluid tangent: interface transfer, boundary terms, solve, traction
   mutable std::array<double, 4> time_tangent_parts = {{0.0, 0.0, 0.0, 0.0}};
+  // shape terms of the tangent: ALE extension, grid representation, residual and traction
+  // derivatives
+  mutable std::array<double, 4> time_shape_parts = {{0.0, 0.0, 0.0, 0.0}};
 
 private:
   // control of the state solves

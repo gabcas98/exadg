@@ -22,6 +22,7 @@
 // C/C++
 #include <algorithm>
 #include <deque>
+#include <limits>
 #include <sstream>
 
 // ExaDG
@@ -744,17 +745,25 @@ Driver<dim, Number>::setup_optimal_control()
     [this](VectorType const & displacement) { solve_subproblem_ale(displacement); });
   // grid perturbation of the linear ALE problem for a structure displacement perturbation dd
   // (boundary data dd minus zero data, the grid is not moved); the data of d0 are restored
+  // (the right-hand side with zero data depends only on the time and is kept for the time step)
+  auto rhs_zero = std::make_shared<std::pair<double, VectorType>>(
+    std::numeric_limits<double>::quiet_NaN(), VectorType());
   oc_problem->set_ale_perturbation(
-    [this](VectorType & dx, VectorType const & dd, VectorType const & d0) {
+    [this, rhs_zero](VectorType & dx, VectorType const & dd, VectorType const & d0) {
       double const time = fluid->time_integrator->get_next_time();
-      VectorType   rhs, rhs0, zero(dd);
-      zero = 0.0;
+      if(not(rhs_zero->first == time))
+      {
+        VectorType zero(dd);
+        zero = 0.0;
+        coupling_structure_to_ale(zero);
+        fluid->ale_mapping->compute_linear_rhs(rhs_zero->second, time);
+        rhs_zero->first = time;
+      }
       // the Dirichlet values are imposed in the solve from the current data: data dd last
-      coupling_structure_to_ale(zero);
-      fluid->ale_mapping->compute_linear_rhs(rhs0, time);
+      VectorType rhs;
       coupling_structure_to_ale(dd);
       fluid->ale_mapping->compute_linear_rhs(rhs, time);
-      rhs.add(-1.0, rhs0);
+      rhs.add(-1.0, rhs_zero->second);
       fluid->ale_mapping->solve_linear_system(dx, rhs, time);
       coupling_structure_to_ale(d0);
     });
@@ -1219,6 +1228,10 @@ Driver<dim, Number>::print_performance_results(double const total_time) const
        "  fluid part",
        "    interface transfer structure -> fluid",
        "    boundary terms",
+       "      shape: ALE extension",
+       "      shape: grid representation",
+       "      shape: residual derivative",
+       "      shape: traction derivative",
        "    linear solve",
        "    traction",
        "Wall time recycled inverse: rebuild [s]",
@@ -1251,6 +1264,10 @@ Driver<dim, Number>::print_performance_results(double const total_time) const
        oc_problem->time_tangent_fluid,
        oc_problem->time_tangent_parts[0],
        oc_problem->time_tangent_parts[1],
+       oc_problem->time_shape_parts[0],
+       oc_problem->time_shape_parts[1],
+       oc_problem->time_shape_parts[2],
+       oc_problem->time_shape_parts[3],
        oc_problem->time_tangent_parts[2],
        oc_problem->time_tangent_parts[3],
        oc_optimizer->time_recycled_rebuild,

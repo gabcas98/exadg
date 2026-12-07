@@ -43,8 +43,10 @@
 #include <exadg/incompressible_navier_stokes/user_interface/boundary_descriptor.h>
 #include <exadg/operators/interior_penalty_parameter.h>
 
+#include <array>
 #include <functional>
 #include <iomanip>
+#include <memory>
 #include <random>
 #include <string>
 #include <vector>
@@ -428,61 +430,21 @@ public:
                                dealii::AlignedVector<scalar> & dtau,
                                VectorType const &              dX) const
   {
-    auto const &       mf     = fluid->pde_operator->get_matrix_free();
-    unsigned int const du     = dof_u();
-    unsigned int const n      = mf.n_cell_batches() + mf.n_ghost_cell_batches();
-    auto const &       fe     = mf.get_dof_handler(du).get_fe();
-    unsigned int const degree = fe.degree;
+    PenaltyGeometry const & pg = penalty_geometry();
+    unsigned int const      n  = pg.n_batches;
     tau.resize(n);
     dtau.resize(n);
-
-    auto const & mapping    = *mf.get_mapping_info().mapping;
-    auto const   ref        = mf.get_dof_handler(du).get_triangulation().get_reference_cells()[0];
-    auto const   quadrature = ref.get_gauss_type_quadrature(degree + 1);
-    auto const   face_quadrature = ref.face_reference_cell(0).get_gauss_type_quadrature(degree + 1);
-    dealii::FEValues<dim>                       fe_values(mapping,
-                                    fe,
-                                    quadrature,
-                                    dealii::update_JxW_values | dealii::update_gradients);
-    dealii::FEFaceValues<dim>                   fe_face_values(mapping,
-                                             fe,
-                                             face_quadrature,
-                                             dealii::update_JxW_values | dealii::update_gradients |
-                                               dealii::update_normal_vectors);
-    dealii::FEValuesExtractors::Vector const    ext(0);
-    std::vector<dealii::Tensor<2, dim, double>> grad(quadrature.size()),
-      face_grad(face_quadrature.size());
-
     dX.update_ghost_values();
-    for(unsigned int i = 0; i < n; ++i)
-      for(unsigned int v = 0; v < mf.n_active_entries_per_cell_batch(i); ++v)
-      {
-        auto const cell = mf.get_cell_iterator(i, v, du);
-        fe_values.reinit(cell);
-        fe_values[ext].get_function_gradients(dX, grad);
-        double volume = 0, dvolume = 0, surface = 0, dsurface = 0;
-        for(unsigned int q = 0; q < quadrature.size(); ++q)
-        {
-          volume += fe_values.JxW(q);
-          dvolume += fe_values.JxW(q) * trace(grad[q]);
-        }
-        for(unsigned int const f : cell->face_indices())
-        {
-          fe_face_values.reinit(cell, f);
-          fe_face_values[ext].get_function_gradients(dX, face_grad);
-          double const factor =
-            (cell->at_boundary(f) and not(cell->has_periodic_neighbor(f))) ? 1. : 0.5;
-          for(unsigned int q = 0; q < face_quadrature.size(); ++q)
-          {
-            auto const & nq        = fe_face_values.normal_vector(q);
-            double const div_gamma = trace(face_grad[q]) - nq * (face_grad[q] * nq);
-            surface += factor * fe_face_values.JxW(q);
-            dsurface += factor * fe_face_values.JxW(q) * div_gamma;
-          }
-        }
-        tau[i][v]  = surface / volume;
-        dtau[i][v] = (dsurface * volume - surface * dvolume) / (volume * volume);
-      }
+    for(unsigned int e = 0; e < pg.batch.size(); ++e)
+    {
+      double                                  d     = 0.0;
+      double const *                          c     = &pg.coefficients[e * pg.n_dofs];
+      dealii::types::global_dof_index const * index = &pg.dof_indices[e * pg.n_dofs];
+      for(unsigned int j = 0; j < pg.n_dofs; ++j)
+        d += c[j] * dX(index[j]);
+      tau[pg.batch[e]][pg.lane[e]]  = pg.tau[e];
+      dtau[pg.batch[e]][pg.lane[e]] = d;
+    }
     dX.zero_out_ghost_values();
   }
 
@@ -714,80 +676,62 @@ public:
 
   /*
    * Grid perturbation dx (displacement space of the ALE problem) represented in the fluid velocity
-   * space without moving the grid: dX = x(dx) - x(0) with the grid coordinates of a temporary
-   * mapping (affine in the displacement), and the grid velocity dW = gamma_0/dt dX.
+   * space without moving the grid: dX = x(dx) - x(0), i.e. at the Gauss-Lobatto nodes xi_i of the
+   * velocity space the mapping polynomial of the displacement, sum_j dx_j N_j(xi_i), N_j the shape
+   * functions of the displacement space (its degree is the degree of the mapping); and the grid
+   * velocity dW = gamma_0/dt dX.
    */
   void
   grid_perturbation_from_displacement(VectorType & dX, VectorType & dW, VectorType const & dx) const
   {
-    auto const & dof_handler_u = fluid->pde_operator->get_dof_handler_u();
-    VectorType   zero(dx);
-    zero = 0.0;
-    // vectors with the partitioner of the MatrixFree object (as the grid coordinates of ALE)
-    if(grid_coordinates_zero.size() == 0)
-    {
-      fluid->pde_operator->initialize_vector_velocity(grid_coordinates_zero);
-      fluid->ale_mapping->fill_grid_coordinates_of_displacement(grid_coordinates_zero,
-                                                                zero,
-                                                                dof_handler_u);
-    }
+    GridInterpolation const & gi = grid_interpolation();
+    VectorType                x(gi.partitioner_x);
+    x.copy_locally_owned_data_from(dx);
+    x.update_ghost_values();
     fluid->pde_operator->initialize_vector_velocity(dX);
-    fluid->ale_mapping->fill_grid_coordinates_of_displacement(dX, dx, dof_handler_u);
-    dX.add(-1.0, grid_coordinates_zero);
+    AssertThrow(dX.locally_owned_size() == gi.n_owned_u,
+                dealii::ExcMessage("Grid perturbation: unexpected velocity vector."));
+    for(unsigned int c = 0; c < gi.n_cells; ++c)
+    {
+      unsigned int const * dof_x = &gi.dofs_x[c * gi.n_x];
+      unsigned int const * dof_u = &gi.dofs_u[c * gi.n_nodes * dim];
+      for(unsigned int i = 0; i < gi.n_nodes; ++i)
+      {
+        std::array<double, dim> v{};
+        for(unsigned int j = 0; j < gi.n_x; ++j)
+          v[gi.component_x[j]] += gi.shape[j * gi.n_nodes + i] * x.local_element(dof_x[j]);
+        for(unsigned int d = 0; d < dim; ++d)
+          dX.local_element(dof_u[i * dim + d]) = v[d];
+      }
+    }
     dW = dX;
     dW *= fluid->time_integrator->get_scaling_factor_time_derivative_term();
   }
 
   /*
    * Transpose of dx -> dX of grid_perturbation_from_displacement (the part dW = gamma_0/dt dX is
-   * added to X_bar by the caller). dX at the Gauss-Lobatto nodes xi_i of the velocity space is the
-   * mapping polynomial of the displacement, sum_j dx_j N_j(xi_i), N_j the shape functions of the
-   * displacement space (its degree is the degree of the mapping). dx_bar: owned and relevant dofs
-   * of the displacement dof handler.
+   * added to X_bar by the caller). dx_bar: owned and relevant dofs of the displacement dof handler.
    */
   void
   grid_perturbation_from_displacement_transpose(VectorType & dx_bar, VectorType const & X_bar) const
   {
-    auto const & dh_u = fluid->pde_operator->get_dof_handler_u();
-    auto const & dh_x = fluid->ale_mapping->get_displacement_dof_handler();
-    auto const & fe_u = dh_u.get_fe();
-    auto const & fe_x = dh_x.get_fe();
-    AssertThrow(fe_x.degree == fluid->ale_mapping->get_mapping_q_cache()->get_degree() and
-                  fe_x.dofs_per_vertex > 0 and fe_u.dofs_per_vertex == 0,
-                dealii::ExcMessage("Grid perturbation transpose: continuous displacement space of "
-                                   "the mapping degree, discontinuous velocity space."));
-    dealii::IndexSet const relevant = dealii::DoFTools::extract_locally_relevant_dofs(dh_x);
-    dx_bar.reinit(dh_x.locally_owned_dofs(), relevant, dh_x.get_mpi_communicator());
-
-    // velocity dof of the Gauss-Lobatto node i (lexicographic) and component d
-    std::vector<std::array<unsigned int, dim>> index(fe_u.base_element(0).dofs_per_cell);
-    for(unsigned int i = 0; i < fe_u.dofs_per_cell; ++i)
-      index[fe_u.system_to_component_index(i).second][fe_u.system_to_component_index(i).first] = i;
-    dealii::QGaussLobatto<dim> const quadrature(fe_u.degree + 1);
-    dealii::MappingQ<dim> const      mapping(1);
-    dealii::FEValues<dim>            fe_values(mapping, fe_x, quadrature, dealii::update_values);
-    std::vector<dealii::types::global_dof_index> dof_u(fe_u.dofs_per_cell),
-      dof_x(fe_x.dofs_per_cell);
-
-    for(auto const & cell : dh_u.active_cell_iterators())
-      if(cell->is_locally_owned())
+    GridInterpolation const & gi = grid_interpolation();
+    AssertThrow(X_bar.locally_owned_size() == gi.n_owned_u,
+                dealii::ExcMessage("Grid perturbation transpose: unexpected velocity vector."));
+    dx_bar.reinit(gi.partitioner_x);
+    for(unsigned int c = 0; c < gi.n_cells; ++c)
+    {
+      unsigned int const * dof_x = &gi.dofs_x[c * gi.n_x];
+      unsigned int const * dof_u = &gi.dofs_u[c * gi.n_nodes * dim];
+      for(unsigned int j = 0; j < gi.n_x; ++j)
       {
-        typename dealii::DoFHandler<dim>::active_cell_iterator cell_x(&dh_x.get_triangulation(),
-                                                                      cell->level(),
-                                                                      cell->index(),
-                                                                      &dh_x);
-        fe_values.reinit(cell_x);
-        cell->get_dof_indices(dof_u);
-        cell_x->get_dof_indices(dof_x);
-        for(unsigned int j = 0; j < fe_x.dofs_per_cell; ++j)
-        {
-          unsigned int const d = fe_x.system_to_component_index(j).first;
-          double             s = 0.0;
-          for(unsigned int i = 0; i < quadrature.size(); ++i)
-            s += fe_values.shape_value(j, i) * X_bar(dof_u[index[i][d]]);
-          dx_bar(dof_x[j]) += s;
-        }
+        unsigned int const d = gi.component_x[j];
+        double             s = 0.0;
+        for(unsigned int i = 0; i < gi.n_nodes; ++i)
+          s += gi.shape[j * gi.n_nodes + i] * X_bar.local_element(dof_u[i * dim + d]);
+        dx_bar.local_element(dof_x[j]) += s;
       }
+    }
     dx_bar.compress(dealii::VectorOperation::add);
   }
 
@@ -1865,65 +1809,17 @@ public:
   penalty_parameter_derivative_transpose(VectorType &                          X_bar,
                                          dealii::AlignedVector<scalar> const & tau_bar) const
   {
-    auto const &       mf      = fluid->pde_operator->get_matrix_free();
-    unsigned int const du      = dof_u();
-    unsigned int const n       = mf.n_cell_batches() + mf.n_ghost_cell_batches();
-    auto const &       fe      = mf.get_dof_handler(du).get_fe();
-    unsigned int const degree  = fe.degree;
-    auto const &       mapping = *mf.get_mapping_info().mapping;
-    auto const         ref = mf.get_dof_handler(du).get_triangulation().get_reference_cells()[0];
-    auto const         quadrature = ref.get_gauss_type_quadrature(degree + 1);
-    auto const face_quadrature = ref.face_reference_cell(0).get_gauss_type_quadrature(degree + 1);
-    dealii::FEValues<dim>                        fe_values(mapping,
-                                    fe,
-                                    quadrature,
-                                    dealii::update_JxW_values | dealii::update_gradients);
-    dealii::FEFaceValues<dim>                    fe_face_values(mapping,
-                                             fe,
-                                             face_quadrature,
-                                             dealii::update_JxW_values | dealii::update_gradients |
-                                               dealii::update_normal_vectors);
-    dealii::FEValuesExtractors::Vector const     ext(0);
-    std::vector<dealii::types::global_dof_index> dof_indices(fe.dofs_per_cell);
-    std::vector<double>                          local(fe.dofs_per_cell);
-
-    for(unsigned int i = 0; i < n; ++i)
-      for(unsigned int v = 0; v < mf.n_active_entries_per_cell_batch(i); ++v)
-      {
-        double const tb = tau_bar[i][v];
-        if(tb == 0.0)
-          continue;
-        auto const cell = mf.get_cell_iterator(i, v, du);
-        fe_values.reinit(cell);
-        double volume = 0, surface = 0;
-        for(unsigned int q = 0; q < quadrature.size(); ++q)
-          volume += fe_values.JxW(q);
-        std::fill(local.begin(), local.end(), 0.0);
-        for(unsigned int const f : cell->face_indices())
-        {
-          fe_face_values.reinit(cell, f);
-          double const factor =
-            (cell->at_boundary(f) and not(cell->has_periodic_neighbor(f))) ? 1. : 0.5;
-          for(unsigned int q = 0; q < face_quadrature.size(); ++q)
-          {
-            surface += factor * fe_face_values.JxW(q);
-            auto const & nq = fe_face_values.normal_vector(q);
-            for(unsigned int j = 0; j < fe.dofs_per_cell; ++j)
-            {
-              auto const gj = fe_face_values[ext].gradient(j, q);
-              local[j] +=
-                tb / volume * factor * fe_face_values.JxW(q) * (trace(gj) - nq * (gj * nq));
-            }
-          }
-        }
-        for(unsigned int q = 0; q < quadrature.size(); ++q)
-          for(unsigned int j = 0; j < fe.dofs_per_cell; ++j)
-            local[j] -=
-              tb * surface / (volume * volume) * fe_values.JxW(q) * fe_values[ext].divergence(j, q);
-        cell->get_dof_indices(dof_indices);
-        for(unsigned int j = 0; j < fe.dofs_per_cell; ++j)
-          X_bar(dof_indices[j]) += local[j];
-      }
+    PenaltyGeometry const & pg = penalty_geometry();
+    for(unsigned int e = 0; e < pg.batch.size(); ++e)
+    {
+      double const tb = tau_bar[pg.batch[e]][pg.lane[e]];
+      if(tb == 0.0)
+        continue;
+      double const *                          c     = &pg.coefficients[e * pg.n_dofs];
+      dealii::types::global_dof_index const * index = &pg.dof_indices[e * pg.n_dofs];
+      for(unsigned int j = 0; j < pg.n_dofs; ++j)
+        X_bar(index[j]) += tb * c[j];
+    }
     X_bar.compress(dealii::VectorOperation::add);
   }
 
@@ -3085,7 +2981,189 @@ private:
   std::shared_ptr<SolverFluid<dim, Number>>             fluid;
   std::shared_ptr<IncNS::BoundaryDescriptor<dim> const> bc;
   mutable double                                        kink_tolerance = 1.e-12;
-  mutable VectorType                                    grid_coordinates_zero;
+  /*
+   * Data of the cell-wise interpolation of grid_perturbation_from_displacement (set up once, the
+   * grid topology does not change): per locally owned cell the local indices of the velocity dofs
+   * (node i, component d at i * dim + d) and of the displacement dofs, the component of each
+   * displacement shape function, and the shape values N_j(xi_i), the same on every cell.
+   */
+  struct GridInterpolation
+  {
+    std::shared_ptr<dealii::Utilities::MPI::Partitioner const> partitioner_x;
+    std::vector<unsigned int>                                   dofs_u, dofs_x, component_x;
+    std::vector<double>                                         shape;
+    unsigned int n_cells = 0, n_nodes = 0, n_x = 0, n_owned_u = 0;
+  };
+  mutable std::unique_ptr<GridInterpolation> grid_interpolation_data;
+
+  /*
+   * Viscous penalty parameter tau = S / V of ExaDG (IP::calculate_penalty_parameter, owned and
+   * ghost cells) and its derivative, which is linear in the cell values of the grid perturbation:
+   *   dtau = c . dX_cell,  c_j = (1/V) sum_F w_F int div_Gamma(phi_j) ds - S/V^2 int div(phi_j) dx,
+   * (boundary faces weighted 1, interior faces 1/2). The coefficients depend only on the grid and
+   * are computed once per grid, recognised by a fingerprint of the ALE displacement.
+   */
+  struct PenaltyGeometry
+  {
+    std::array<double, 3>                        key{};
+    unsigned int                                 n_batches = 0, n_dofs = 0;
+    std::vector<unsigned int>                    batch, lane;
+    std::vector<double>                          tau, coefficients;
+    std::vector<dealii::types::global_dof_index> dof_indices;
+  };
+  mutable std::unique_ptr<PenaltyGeometry> penalty_geometry_data;
+
+  std::array<double, 3>
+  grid_fingerprint() const
+  {
+    VectorType const & d        = fluid->ale_mapping->get_displacement();
+    double             weighted = 0.0;
+    for(unsigned int i = 0; i < d.locally_owned_size(); ++i)
+      weighted += (1.0 + 1.e-3 * i) * d.local_element(i);
+    return {{d.l2_norm(),
+             d.linfty_norm(),
+             dealii::Utilities::MPI::sum(weighted, d.get_mpi_communicator())}};
+  }
+
+  PenaltyGeometry const &
+  penalty_geometry() const
+  {
+    std::array<double, 3> const key = grid_fingerprint();
+    if(penalty_geometry_data and penalty_geometry_data->key == key)
+      return *penalty_geometry_data;
+
+    auto const &       mf     = fluid->pde_operator->get_matrix_free();
+    unsigned int const du     = dof_u();
+    auto const &       fe     = mf.get_dof_handler(du).get_fe();
+    unsigned int const degree = fe.degree;
+    auto const &       mapping = *mf.get_mapping_info().mapping;
+    auto const         ref = mf.get_dof_handler(du).get_triangulation().get_reference_cells()[0];
+    auto const         quadrature = ref.get_gauss_type_quadrature(degree + 1);
+    auto const face_quadrature = ref.face_reference_cell(0).get_gauss_type_quadrature(degree + 1);
+    dealii::FEValues<dim>                        fe_values(mapping,
+                                    fe,
+                                    quadrature,
+                                    dealii::update_JxW_values | dealii::update_gradients);
+    dealii::FEFaceValues<dim>                    fe_face_values(mapping,
+                                             fe,
+                                             face_quadrature,
+                                             dealii::update_JxW_values | dealii::update_gradients |
+                                               dealii::update_normal_vectors);
+    dealii::FEValuesExtractors::Vector const     ext(0);
+    std::vector<dealii::types::global_dof_index> dof_indices(fe.dofs_per_cell);
+    std::vector<double>                          face_part(fe.dofs_per_cell), cell_part(fe.dofs_per_cell);
+
+    auto pg       = std::make_unique<PenaltyGeometry>();
+    pg->key       = key;
+    pg->n_batches = mf.n_cell_batches() + mf.n_ghost_cell_batches();
+    pg->n_dofs    = fe.dofs_per_cell;
+    for(unsigned int i = 0; i < pg->n_batches; ++i)
+      for(unsigned int v = 0; v < mf.n_active_entries_per_cell_batch(i); ++v)
+      {
+        auto const cell = mf.get_cell_iterator(i, v, du);
+        fe_values.reinit(cell);
+        double volume = 0, surface = 0;
+        std::fill(face_part.begin(), face_part.end(), 0.0);
+        std::fill(cell_part.begin(), cell_part.end(), 0.0);
+        for(unsigned int q = 0; q < quadrature.size(); ++q)
+        {
+          volume += fe_values.JxW(q);
+          for(unsigned int j = 0; j < fe.dofs_per_cell; ++j)
+            cell_part[j] += fe_values.JxW(q) * fe_values[ext].divergence(j, q);
+        }
+        for(unsigned int const f : cell->face_indices())
+        {
+          fe_face_values.reinit(cell, f);
+          double const factor =
+            (cell->at_boundary(f) and not(cell->has_periodic_neighbor(f))) ? 1. : 0.5;
+          for(unsigned int q = 0; q < face_quadrature.size(); ++q)
+          {
+            surface += factor * fe_face_values.JxW(q);
+            auto const & nq = fe_face_values.normal_vector(q);
+            for(unsigned int j = 0; j < fe.dofs_per_cell; ++j)
+            {
+              auto const gj = fe_face_values[ext].gradient(j, q);
+              face_part[j] += factor * fe_face_values.JxW(q) * (trace(gj) - nq * (gj * nq));
+            }
+          }
+        }
+        cell->get_dof_indices(dof_indices);
+        pg->batch.push_back(i);
+        pg->lane.push_back(v);
+        pg->tau.push_back(surface / volume);
+        for(unsigned int j = 0; j < fe.dofs_per_cell; ++j)
+        {
+          pg->coefficients.push_back(face_part[j] / volume -
+                                     surface / (volume * volume) * cell_part[j]);
+          pg->dof_indices.push_back(dof_indices[j]);
+        }
+      }
+    penalty_geometry_data = std::move(pg);
+    return *penalty_geometry_data;
+  }
+
+  GridInterpolation const &
+  grid_interpolation() const
+  {
+    if(grid_interpolation_data)
+      return *grid_interpolation_data;
+    auto const & dh_u = fluid->pde_operator->get_dof_handler_u();
+    auto const & dh_x = fluid->ale_mapping->get_displacement_dof_handler();
+    auto const & fe_u = dh_u.get_fe();
+    auto const & fe_x = dh_x.get_fe();
+    AssertThrow(fe_x.degree == fluid->ale_mapping->get_mapping_q_cache()->get_degree() and
+                  fe_x.dofs_per_vertex > 0 and fe_u.dofs_per_vertex == 0 and
+                  fe_x.is_primitive() and fe_u.is_primitive(),
+                dealii::ExcMessage("Grid perturbation: continuous displacement space of the "
+                                   "mapping degree, discontinuous velocity space."));
+    auto gi           = std::make_unique<GridInterpolation>();
+    gi->partitioner_x = std::make_shared<dealii::Utilities::MPI::Partitioner>(
+      dh_x.locally_owned_dofs(),
+      dealii::DoFTools::extract_locally_relevant_dofs(dh_x),
+      dh_x.get_mpi_communicator());
+    VectorType u;
+    fluid->pde_operator->initialize_vector_velocity(u);
+    auto const & partitioner_u = *u.get_partitioner();
+    gi->n_owned_u              = u.locally_owned_size();
+
+    // velocity dof of the Gauss-Lobatto node i (lexicographic) and component d
+    std::vector<std::array<unsigned int, dim>> index(fe_u.base_element(0).dofs_per_cell);
+    for(unsigned int i = 0; i < fe_u.dofs_per_cell; ++i)
+      index[fe_u.system_to_component_index(i).second][fe_u.system_to_component_index(i).first] = i;
+    dealii::QGaussLobatto<dim> const quadrature(fe_u.degree + 1);
+    gi->n_nodes = quadrature.size();
+    gi->n_x     = fe_x.dofs_per_cell;
+    AssertThrow(index.size() == gi->n_nodes, dealii::ExcInternalError());
+    gi->shape.resize(gi->n_x * gi->n_nodes);
+    gi->component_x.resize(gi->n_x);
+    for(unsigned int j = 0; j < gi->n_x; ++j)
+    {
+      gi->component_x[j] = fe_x.system_to_component_index(j).first;
+      for(unsigned int i = 0; i < gi->n_nodes; ++i)
+        gi->shape[j * gi->n_nodes + i] = fe_x.shape_value(j, quadrature.point(i));
+    }
+
+    std::vector<dealii::types::global_dof_index> dof_u(fe_u.dofs_per_cell),
+      dof_x(fe_x.dofs_per_cell);
+    for(auto const & cell : dh_u.active_cell_iterators())
+      if(cell->is_locally_owned())
+      {
+        typename dealii::DoFHandler<dim>::active_cell_iterator cell_x(&dh_x.get_triangulation(),
+                                                                      cell->level(),
+                                                                      cell->index(),
+                                                                      &dh_x);
+        cell->get_dof_indices(dof_u);
+        cell_x->get_dof_indices(dof_x);
+        for(unsigned int i = 0; i < gi->n_nodes; ++i)
+          for(unsigned int d = 0; d < dim; ++d)
+            gi->dofs_u.push_back(partitioner_u.global_to_local(dof_u[index[i][d]]));
+        for(unsigned int j = 0; j < gi->n_x; ++j)
+          gi->dofs_x.push_back(gi->partitioner_x->global_to_local(dof_x[j]));
+        ++gi->n_cells;
+      }
+    grid_interpolation_data = std::move(gi);
+    return *grid_interpolation_data;
+  }
   mutable bool                                          interface_upwind_mean = false;
   MPI_Comm                                              mpi_comm;
   dealii::ConditionalOStream                            pcout;

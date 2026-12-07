@@ -330,6 +330,15 @@ public:
                    double const       time) const;
 
   /*
+   * Linear quasi-static problem (no mass term): solve_linear() with the preconditioner not
+   * updated, sol = A^{-1} rhs and the inhomogeneous Dirichlet values set. With the direct
+   * preconditioner (an exact inverse of the matrix of the operator) it is applied once instead of
+   * running the Krylov solver, which would converge in one iteration.
+   */
+  void
+  solve_linear_static(VectorType & sol, VectorType const & rhs, double const time) const;
+
+  /*
    * Transpose of the linear map from the DirichletCached data g (container of the boundary
    * descriptor) to the solution of the linear problem (rhs() and solve_linear() with the data g,
    * other data fixed): x = [-A_FF^{-1} A_FB Phi(g); Phi(g)], Phi the face-wise writing of the data

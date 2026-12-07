@@ -192,7 +192,7 @@ public:
     AssertThrow(not param.large_deformation,
                 dealii::ExcMessage("Linear grid-deformation problem required."));
     pde_operator->initialize_dof_vector(solution);
-    pde_operator->solve_linear(solution, rhs, 0.0, 0.0, time, false);
+    pde_operator->solve_linear_static(solution, rhs, time);
   }
 
   void
