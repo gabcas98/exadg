@@ -471,6 +471,16 @@ private:
     param.time_step_size                  = time_step_size > 0.0 ? time_step_size : END_TIME;
     param.max_velocity                    = U_X_MAX;
     param.cfl                             = cfl;
+    if(adaptive_time_stepping and time_step_size > 0.0)
+    {
+      // constant step TimeStepSize with the coefficients of variable steps, e.g. to continue a
+      // checkpoint with a different step: the CFL step, never binding, capped at TimeStepSize
+      param.calculation_of_time_step_size = TimeStepCalculation::CFL;
+      param.cfl                           = 1.e10;
+      param.time_step_size_max            = time_step_size;
+      // jump to the new step at once, so that the times stay on the grid of the old step
+      param.adaptive_time_stepping_limiting_factor = 10.0;
+    }
     param.cfl_exponent_fe_degree_velocity = 1.5;
 
     // output of solver information
