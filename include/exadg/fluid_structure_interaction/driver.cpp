@@ -991,9 +991,12 @@ Driver<dim, Number>::solve_optimal_control() const
       if(verify and
          fluid->time_integrator->get_time() >= oc_parameters.verify_derivatives_time - 1.e-12)
       {
-        oc_problem->request_shape_check();
-        oc_optimizer->verify_derivatives(control);
-        oc_problem->print_diagnostics(pcout);
+        // tests: only the pass/fail results of the tangent, adjoint and Taylor tests
+        if(not is_test)
+          oc_problem->request_shape_check();
+        oc_optimizer->verify_derivatives(control, is_test);
+        if(not is_test)
+          oc_problem->print_diagnostics(pcout);
         verify = false;
       }
 
@@ -1029,6 +1032,13 @@ Driver<dim, Number>::solve_optimal_control() const
       unsigned long long const   fluid_krylov_before = oc_problem->fluid_krylov_iterations();
       OptimalControl::Statistics stats               = oc_optimizer->solve(control);
       oc_statistics.add(stats);
+      // tests: the counts of the solve (the cost of the coupling), without wall times
+      if(is_test)
+        pcout << "OC step: t = " << std::scientific << std::setprecision(6)
+              << fluid->time_integrator->get_next_time() << std::defaultfloat
+              << ", iterations = " << stats.iterations << ", states = " << stats.state_evaluations
+              << ", tangents = " << stats.tangent_solves << ", adjoints = " << stats.adjoint_solves
+              << ", converged = " << (stats.converged ? "yes" : "no") << std::endl;
       {
         OCWindow & window = oc_windows.back();
         window.stats.add(stats);
@@ -1176,8 +1186,10 @@ Driver<dim, Number>::checkpoint_optimal_control(
 
   pcout << std::endl
         << "FSI checkpoint " << (write ? "written" : "read") << " at t = " << std::scientific
-        << std::setprecision(6) << fluid->time_integrator->get_time() << std::defaultfloat << " ("
-        << parameters.checkpoint_file << ", " << timer.wall_time() << " s)" << std::endl;
+        << std::setprecision(6) << fluid->time_integrator->get_time() << std::defaultfloat;
+  if(not is_test)
+    pcout << " (" << parameters.checkpoint_file << ", " << timer.wall_time() << " s)";
+  pcout << std::endl;
 }
 
 template<int dim, typename Number>

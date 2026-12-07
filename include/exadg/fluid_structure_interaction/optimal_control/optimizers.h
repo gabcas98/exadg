@@ -929,8 +929,16 @@ public:
    * On return, the state of the problem corresponds to g.
    */
   void
-  verify_derivatives(VectorType const & g)
+  verify_derivatives(VectorType const & g, bool const test_output = false)
   {
+    // nominal accuracy of the state and of the linearized solves: the solves of the previous
+    // time step leave the loose tolerances of the inexact Newton method
+    problem.set_state_tolerance_factor(1.0);
+    problem.set_linearized_relative_tolerance(0.0);
+
+    // tests: pass/fail against thresholds instead of round-off values
+    dealii::ConditionalOStream out(std::cout, pcout.is_active() and not test_output);
+
     VectorType m0, m_eps, v, w, Sv, Sw, r, g_eps, diff;
     problem.initialize_vector(m0);
     problem.initialize_vector(m_eps);
@@ -954,22 +962,24 @@ public:
     double const a = problem.inner_product_mismatch(Sv, w);
     double const b = problem.inner_product(v, Sw);
 
-    pcout << std::endl
-          << "Verification of derivatives (optimal-control FSI coupling):" << std::endl
-          << std::scientific << std::setprecision(6) << "  adjoint test: (Sv,w) = " << a
-          << ", (v,S*w) = " << b
-          << ", relative difference = " << std::abs(a - b) / std::max(std::abs(a), 1.e-300)
-          << std::endl;
+    out << std::endl
+        << "Verification of derivatives (optimal-control FSI coupling):" << std::endl
+        << std::scientific << std::setprecision(6) << "  adjoint test: (Sv,w) = " << a
+        << ", (v,S*w) = " << b
+        << ", relative difference = " << std::abs(a - b) / std::max(std::abs(a), 1.e-300)
+        << std::endl;
 
     gradient(r, m0, g);
     double const r_dot_v = problem.inner_product(r, v);
     double const scale   = std::max(norm(g), 1.0);
 
-    pcout << "  tangent test (finite differences) and Taylor test (ratio -> 4):" << std::endl
-          << "  " << std::setw(14) << "eps" << std::setw(16) << "|FD - Sv|/|Sv|" << std::setw(16)
-          << "central" << std::setw(16) << "Taylor rem." << std::setw(10) << "ratio" << std::endl;
+    out << "  tangent test (finite differences) and Taylor test (ratio -> 4):" << std::endl
+        << "  " << std::setw(14) << "eps" << std::setw(16) << "|FD - Sv|/|Sv|" << std::setw(16)
+        << "central" << std::setw(16) << "Taylor rem." << std::setw(10) << "ratio" << std::endl;
 
     double remainder_old = 0.0;
+    double min_central   = std::numeric_limits<double>::max();
+    double max_ratio_dev = 0.0;
     for(unsigned int j = 0; j < 9; ++j)
     {
       double const eps = 1.e-1 * scale * std::pow(0.5, j);
@@ -998,16 +1008,35 @@ public:
       double const central_error = norm_mismatch(diff) / std::max(norm_mismatch(Sv), 1.e-300);
 
       double const remainder = std::abs(J_eps - J0 - eps * r_dot_v);
-      pcout << "  " << std::setw(14) << eps << std::setw(16) << tangent_error << std::setw(16)
-            << central_error << std::setw(16) << remainder;
+      out << "  " << std::setw(14) << eps << std::setw(16) << tangent_error << std::setw(16)
+          << central_error << std::setw(16) << remainder;
       if(j > 0)
-        pcout << std::setw(10) << std::fixed << std::setprecision(3)
-              << remainder_old / std::max(remainder, 1.e-300) << std::scientific
-              << std::setprecision(6);
-      pcout << std::endl;
+        out << std::setw(10) << std::fixed << std::setprecision(3)
+            << remainder_old / std::max(remainder, 1.e-300) << std::scientific
+            << std::setprecision(6);
+      out << std::endl;
+      min_central = std::min(min_central, central_error);
+      // the Taylor ratio of the large perturbations (the small ones reach the solver accuracy)
+      if(j > 0 and j <= 5)
+        max_ratio_dev =
+          std::max(max_ratio_dev, std::abs(remainder_old / std::max(remainder, 1.e-300) - 4.0));
       remainder_old = remainder;
     }
-    pcout << std::defaultfloat << std::endl;
+    out << std::defaultfloat << std::endl;
+
+    if(test_output)
+    {
+      double const adjoint_error = std::abs(a - b) / std::max(std::abs(a), 1.e-300);
+      auto const   result        = [](bool const passed) { return passed ? "passed" : "FAILED"; };
+      pcout << std::endl
+            << "Verification of derivatives (optimal-control FSI coupling):" << std::endl
+            << "  adjoint test (relative difference < 1e-7): " << result(adjoint_error < 1.e-7)
+            << std::endl
+            << "  tangent test (central differences, relative error < 1e-4): "
+            << result(min_central < 1.e-4) << std::endl
+            << "  Taylor test (ratio 4 +/- 0.1): " << result(max_ratio_dev < 0.1) << std::endl
+            << std::endl;
+    }
 
     evaluate(m0, g);
     save_linearization();
