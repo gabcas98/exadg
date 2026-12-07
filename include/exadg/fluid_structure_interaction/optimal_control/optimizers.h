@@ -293,7 +293,7 @@ public:
     problem.initialize_vector(trial_g);
     problem.initialize_vector(trial_m);
 
-    double J = evaluate(m, g);
+    double J = evaluate_first_state(m, g);
     save_linearization();
     double const m0_norm = norm_mismatch(m);
     acceptance_norm      = machine_precision_norm(m0_norm);
@@ -631,8 +631,8 @@ public:
       }
     }
 
-    // make sure that the state of the problem corresponds to g
-    if(not state_is_current)
+    // make sure that the state of the problem corresponds to g (and is accurate)
+    if(not state_is_current or state_is_loose)
     {
       J = evaluate(m, g);
       save_linearization();
@@ -679,8 +679,13 @@ public:
 
     VectorType m, g_old, m_old;
     problem.initialize_vector(m);
-    set_inner_tolerance(qn_last_initial_norm);
-    evaluate(m, g);
+    if(param.adaptive_inner_tolerance)
+    {
+      set_inner_tolerance(qn_last_initial_norm);
+      evaluate(m, g);
+    }
+    else
+      evaluate_first_state(m, g);
     save_linearization();
     qn_last_initial_norm = norm_mismatch(m);
     double const m0_norm = qn_last_initial_norm;
@@ -897,6 +902,14 @@ public:
 
     problem.set_state_tolerance_factor(1.0);
 
+    // solve ended at the first state (FirstStateToleranceFactor): accurate state of g
+    if(state_is_loose)
+    {
+      evaluate(m, g);
+      save_linearization();
+      stats.mismatch_norm = norm_mismatch(m);
+    }
+
     // archive the pairs of this solve
     if(param.qn_reuse > 0 and not dM_now.empty())
     {
@@ -1070,7 +1083,24 @@ private:
     problem.evaluate(m, g);
     ++stats.state_evaluations;
     state_is_current = true;
+    state_is_loose   = false;
     return cost(m, g);
+  }
+
+  // first state of a solve with the tolerances scaled by FirstStateToleranceFactor
+  double
+  evaluate_first_state(VectorType & m, VectorType const & g)
+  {
+    double const factor = param.first_state_tolerance_factor;
+    if(factor > 1.0)
+      problem.set_state_tolerance_factor(factor);
+    double const J = evaluate(m, g);
+    if(factor > 1.0)
+    {
+      problem.set_state_tolerance_factor(1.0);
+      state_is_loose = true;
+    }
+    return J;
   }
 
   void
@@ -2296,6 +2326,8 @@ private:
   double                           krylov_beta = 0.0;
   typename Problem::Linearization  linearization;
   bool                             state_is_current = false;
+  // the current state is the first state of the solve, computed with loose tolerances
+  bool state_is_loose = false;
   double                           last_alpha       = 0.0;
   // MachinePrecisionAcceptance: ||m||_M of the machine-precision level of the current solve
   double acceptance_norm = 0.0;

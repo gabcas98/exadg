@@ -196,34 +196,35 @@ enum class TractionTransfer
 struct Parameters
 {
   Parameters()
-    : method(Method::InterfaceQuasiNewton),
+    : method(Method::InterfaceNewton),
       regularization(0.0),
       max_iterations(200),
       mismatch_tolerance(1.e-10),
       mismatch_tolerance_relative(0.0),
-      mismatch_reduction(0.0),
-      machine_precision_acceptance(0.0),
-      linearized_tolerance_factor(1.0),
-      linearized_tolerance_target(0.0),
-      recycled_preconditioner(false),
+      mismatch_reduction(1.e-3),
+      machine_precision_acceptance(100.0),
+      linearized_tolerance_factor(1.e3),
+      first_state_tolerance_factor(1.0),
+      linearized_tolerance_target(1.0),
+      recycled_preconditioner(true),
       linearized_initial_guess(false),
       tangent_state_prediction(false),
-      affine_state_prediction(true),
+      affine_state_prediction(false),
       affine_prediction_max_pairs(64),
-      warm_start_absolute_tolerance(false),
-      interface_equation(false),
+      warm_start_absolute_tolerance(true),
+      interface_equation(true),
       linearized_history(30),
-      recycle_time_steps(8),
-      recycle_max_pairs(60),
+      recycle_time_steps(16),
+      recycle_max_pairs(240),
       method_schedule(""),
       stagnation_iterations(10),
       max_consecutive_unconverged_steps(10),
       gradient_tolerance_relative(1.e-8),
       armijo_c1(1.e-4),
       line_search_max_iterations(20),
-      krylov_max_iterations(100),
-      forcing_term_max(1.e-1),
-      forcing_term_target(0.0),
+      krylov_max_iterations(200),
+      forcing_term_max(1.e-2),
+      forcing_term_target(1.0),
       forcing_term_target_max(0.0),
       model_newton_steps(false),
       model_step_min_success(0.5),
@@ -261,18 +262,18 @@ struct Parameters
       formulation(Formulation::NativeTraction),
       shape_derivative_diagnostics(false),
       verify_derivatives_time(0.0),
-      shape_derivative_tangent(false),
-      stopping_criterion(StoppingCriterion::DisplacementResidual),
+      shape_derivative_tangent(true),
+      stopping_criterion(StoppingCriterion::Mismatch),
       traction_transfer(TractionTransfer::Evaluation),
       tangent_difference(TangentDifference::Analytic),
-      geometry_in_state(false),
+      geometry_in_state(true),
       qn_reuse(8),
       qn_initial_relaxation(0.3),
       qn_mixing(1.0),
       qn_filter(1.e-4),
       qn_restart_factor(2.0),
       qn_initial_jacobian(QNInitialJacobian::Relaxation),
-      warm_start(false),
+      warm_start(true),
       adaptive_inner_tolerance(false),
       inner_tolerance_safety(1.e-2),
       control_space(ControlSpace::Structure),
@@ -343,6 +344,14 @@ struct Parameters
                         "Factor applied to the relative tolerance of the linear fluid solves in "
                         "the tangent and adjoint operators S, S* (1: as for the state; the "
                         "relative tolerance is capped at 1e-2).",
+                        dealii::Patterns::Double(1.0),
+                        false);
+      prm.add_parameter("FirstStateToleranceFactor",
+                        first_state_tolerance_factor,
+                        "Factor applied to the tolerances of the fluid solves of the first state "
+                        "of each coupling solve (the extrapolated control). Its mismatch m_0 only "
+                        "sets the tolerance MismatchReduction * ||m_0|| and the first step; the "
+                        "solve ends with an accurate state (1: off).",
                         dealii::Patterns::Double(1.0),
                         false);
       prm.add_parameter(
@@ -925,6 +934,7 @@ struct Parameters
   double       mismatch_reduction;
   double       machine_precision_acceptance;
   double       linearized_tolerance_factor;
+  double       first_state_tolerance_factor;
   double       linearized_tolerance_target;
   bool         recycled_preconditioner;
   bool         linearized_initial_guess;

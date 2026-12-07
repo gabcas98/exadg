@@ -644,7 +644,10 @@ Driver<dim, Number>::check_optimal_control_requirements() const
   {
     // fluid: the step has to be affine in the interface traction, with a symmetric system matrix
     check(fluid_param.temporal_discretization == IncNS::TemporalDiscretization::BDFCoupledSolution,
-          "the fluid has to use TemporalDiscretization::BDFCoupledSolution.");
+          "the fluid has to use TemporalDiscretization::BDFCoupledSolution (analytic "
+          "derivatives, e.g. of the default InterfaceNewton; with the projection methods use "
+          "Method = InterfaceQuasiNewton, or NativeTangentDifference = Central for "
+          "InterfaceNewton).");
     check(not fluid_param.convective_problem() or
             fluid_param.treatment_of_convective_term == IncNS::TreatmentOfConvectiveTerm::Explicit,
           "the convective term has to be treated explicitly.");
@@ -776,7 +779,10 @@ Driver<dim, Number>::setup_optimal_control()
       structure_to_ale->add_transpose(dd_bar);
       coupling_structure_to_ale(d0);
     });
-  if(oc_parameters.shape_derivative_tangent)
+  // (shape terms of the analytic tangent: coupled fluid solver only)
+  if(oc_parameters.shape_derivative_tangent and
+     application->fluid->get_parameters().temporal_discretization ==
+       IncNS::TemporalDiscretization::BDFCoupledSolution)
     oc_problem->set_shape_derivative(
       std::make_shared<OptimalControl::FluidShapeDerivative<dim, Number>>(
         fluid, application->fluid->get_boundary_descriptor(), mpi_comm));

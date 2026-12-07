@@ -21,26 +21,19 @@
         "MonitorPoint": "0.6,0.2"
     },
     "OptimalControl": {
-        "Formulation": "NativeTraction",
-        "ControlSpace": "Structure",
-        "Method": "InterfaceQuasiNewton",
-        "GeometryInState": "true",
-        "GeometryIterations": "1",
-        "ExtrapolateControl": "true",
+        "Method": "InterfaceNewton",
+        "MismatchReduction": "1.e-3",
+        "MachinePrecisionAcceptance": "100",
+        "MismatchTolerance": "1.e-10",
         "MaxIterations": "100",
-        "MismatchTolerance": "1.e-8",
-        "QNReuseTimeSteps": "8",
-        "QNInitialRelaxation": "0.3",
-        "QNMixing": "1.0",
-        "QNFilter": "1.e-4",
-        "QNRestartFactor": "2.0",
         "Verbose": "true"
     },
     "Application": {
         "EndTime": "0.05",
         "TractionCoupling": "false",
         "CoupledFluidSolver": "true",
-        "PullBackTraction": "false"
+        "PullBackTraction": "false",
+        "CoupledSolverRelTol": "1.e-10"
     },
     "Output": {
         "OutputDirectory": "output/cylinder_with_flag_optimal_control/",
