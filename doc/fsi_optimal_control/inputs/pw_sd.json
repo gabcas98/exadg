@@ -1,0 +1,97 @@
+{
+  "General": {
+    "Precision": "double",
+    "Dim": "3",
+    "IsTest": "false"
+  },
+  "SpatialResolutionFluid": {
+    "Degree": "2",
+    "RefineSpace": "0"
+  },
+  "SpatialResolutionStructure": {
+    "Degree": "1",
+    "RefineSpace": "0"
+  },
+  "Fluid": {
+    "TemporalDiscretization": "BDFDualSplitting"
+  },
+  "FSI": {
+    "AccelerationMethod": "OptimalControl",
+    "AbsTol": "1.e-9",
+    "RelTol": "1.e-3",
+    "OmegaInit": "0.3",
+    "InitialGuessCouplingScheme": "SolutionExtrapolatedToEndOfTimeStep",
+    "PartitionedIterMax": "100",
+    "ReusedTimeSteps": "10",
+    "GeometricTolerance": "1.e-8",
+    "UpdateALE": "true",
+    "UpdateFluidVelocity": "true",
+    "UpdateFluidPressure": "true",
+    "MonitorPoint": "0.0055,0,0.025",
+    "TractionEvaluation": "Flux"
+  },
+  "Application": {
+    "EndTime": "0.0005",
+    "CoupledFluidSolver": "true",
+    "PullBackTraction": "false",
+    "ALESolverRelTol": "1.e-12",
+    "CoupledSolverRelTol": "1.e-14",
+    "CoupledSolverAbsTol": "1.e-20",
+    "StructurePreconditioner": "Direct",
+    "StructureLinearRelTol": "1.e-14",
+    "StructureNewtonRelTol": "1.e-14"
+  },
+  "Output": {
+    "WriteOutput": "false",
+    "OutputDirectory": "output/pw_sd/",
+    "OutputName": "pw_sd"
+  },
+  "OptimalControl": {
+    "AreaRatioFromState": "false",
+    "MaxConsecutiveUnconvergedSteps": "10",
+    "Method": "InterfaceNewton",
+    "Regularization": "0",
+    "MaxIterations": "200",
+    "MismatchTolerance": "1.e-5",
+    "GradientToleranceRelative": "1.e-14",
+    "KrylovMaxIterations": "200",
+    "ForcingTermMax": "1.e-2",
+    "GeometryIterations": "1",
+    "GeometryTolerance": "1.e-9",
+    "UseAreaScaling": "true",
+    "VerifyDerivatives": "true",
+    "Verbose": "true",
+    "ControlSpace": "Structure",
+    "Preconditioner": "None",
+    "PreconditionerUpdateInterval": "10",
+    "Formulation": "NativeTraction",
+    "GeometryInState": "true",
+    "NativeTangentDifference": "Analytic",
+    "ExtrapolateControl": "true",
+    "WarmStart": "false",
+    "AdaptiveInnerTolerance": "false",
+    "QNInitialJacobian": "Relaxation",
+    "QNReuseTimeSteps": "8",
+    "MismatchToleranceRelative": "1.e-5",
+    "StagnationIterations": "10",
+    "RecycledPreconditioner": "false",
+    "RecycleTimeSteps": "16",
+    "LinearizedToleranceFactor": "1.0",
+    "ForcingTermTarget": "1.0",
+    "TangentStatePrediction": "false",
+    "RecycleMaxPairs": "240",
+    "LinearizedToleranceTarget": "0.0",
+    "InterfaceEquation": "true",
+    "MethodSchedule": "",
+    "ControlExtrapolationOrder": "2",
+    "AffineStatePrediction": "false",
+    "FluidKrylovRecycling": "0",
+    "TangentInitialGuessAccuracy": "0.1",
+    "ModelNewtonSteps": "false",
+    "TangentDifferenceToleranceFactor": "1.0",
+    "StoppingCriterion": "DisplacementResidual",
+    "ShapeDerivativeTangent": "true",
+    "ShapeDerivativeDiagnostics": "true",
+    "VerifyDerivativesTime": "0.0003"
+  }
+}

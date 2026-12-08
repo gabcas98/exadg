@@ -59,6 +59,13 @@ public:
   void
   postprocessing_stability_analysis();
 
+  // accumulated number of linear iterations of the coupled system
+  unsigned long long
+  get_linear_iterations_accumulated() const
+  {
+    return std::get<1>(iterations.second);
+  }
+
   void
   print_iterations() const final;
 
@@ -75,6 +82,17 @@ public:
   get_pressure_np() const final;
 
 private:
+  void
+  checkpoint_solution(BinaryCheckpoint & archive) final
+  {
+    archive.vectors(solution, solution_np, "fluid solution");
+    archive.vector(solution_np, "fluid solution np");
+    archive.vector(solution_last_iter, "fluid solution last iteration", solution_np);
+    archive.vector(velocity_penalty_last_iter,
+                   "fluid penalty velocity last iteration",
+                   solution_np.block(0));
+  }
+
   void
   allocate_vectors() final;
 

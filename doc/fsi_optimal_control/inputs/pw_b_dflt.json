@@ -1,0 +1,59 @@
+{
+  "General": {
+    "Precision": "double",
+    "Dim": "3",
+    "IsTest": "false"
+  },
+  "SpatialResolutionFluid": {
+    "Degree": "2",
+    "RefineSpace": "0"
+  },
+  "SpatialResolutionStructure": {
+    "Degree": "2",
+    "RefineSpace": "0"
+  },
+  "Fluid": {
+    "TemporalDiscretization": "BDFDualSplitting"
+  },
+  "FSI": {
+    "AccelerationMethod": "OptimalControl",
+    "AbsTol": "1.e-14",
+    "RelTol": "1.e-4",
+    "OmegaInit": "0.3",
+    "InitialGuessCouplingScheme": "SolutionExtrapolatedToEndOfTimeStep",
+    "PartitionedIterMax": "100",
+    "ReusedTimeSteps": "10",
+    "GeometricTolerance": "1.e-8",
+    "UpdateALE": "true",
+    "UpdateFluidVelocity": "true",
+    "UpdateFluidPressure": "true",
+    "MonitorPoint": "0.0055,0,0.025",
+    "TractionEvaluation": "Flux"
+  },
+  "Application": {
+    "EndTime": "0.02",
+    "CoupledFluidSolver": "true",
+    "PullBackTraction": "false",
+    "CoupledSolverRelTol": "1.e-10",
+    "CoupledSolverAbsTol": "1.e-14",
+    "CoupledSchurDirect": "true",
+    "ALESolverRelTol": "1.e-8",
+    "StructurePreconditioner": "AMG",
+    "StructureNewtonRelTol": "1.e-10",
+    "StructureLinearRelTol": "1.e-10",
+    "StructurePreconditionerUpdate": "0"
+  },
+  "Output": {
+    "WriteOutput": "false",
+    "OutputDirectory": "output/pw_b_dflt/",
+    "OutputName": "pw_b_dflt"
+  },
+  "OptimalControl": {
+    "Method": "InterfaceNewton",
+    "MismatchReduction": "1.e-3",
+    "MachinePrecisionAcceptance": "100",
+    "MismatchTolerance": "1.e-10",
+    "MaxIterations": "100",
+    "Verbose": "false"
+  }
+}

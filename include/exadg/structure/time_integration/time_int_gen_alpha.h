@@ -103,6 +103,19 @@ public:
   void
   advance_one_timestep_partitioned_solve(bool const use_extrapolation);
 
+  void
+  checkpoint(BinaryCheckpoint & archive) final
+  {
+    TimeIntGenAlphaBase<Number>::checkpoint(archive);
+    archive.vector(displacement_n, "structure displacement n");
+    archive.vector(displacement_np, "structure displacement np");
+    archive.vector(velocity_n, "structure velocity n");
+    archive.vector(velocity_np, "structure velocity np");
+    archive.vector(acceleration_n, "structure acceleration n");
+    archive.vector(acceleration_np, "structure acceleration np");
+    archive.vector(displacement_last_iter, "structure displacement last iteration", displacement_n);
+  }
+
 private:
   void
   do_timestep_solve() final;

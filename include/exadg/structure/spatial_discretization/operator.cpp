@@ -27,6 +27,7 @@
 #include <exadg/operators/quadrature.h>
 #include <exadg/solvers_and_preconditioners/preconditioners/jacobi_preconditioner.h>
 #include <exadg/solvers_and_preconditioners/preconditioners/preconditioner_amg.h>
+#include <exadg/solvers_and_preconditioners/preconditioners/preconditioner_direct.h>
 #include <exadg/solvers_and_preconditioners/solvers/iterative_solvers_dealii_wrapper.h>
 #include <exadg/structure/preconditioners/multigrid_preconditioner.h>
 #include <exadg/structure/spatial_discretization/operator.h>
@@ -595,6 +596,16 @@ Operator<dim, Number>::setup_preconditioner()
                                              param.multigrid_data.coarse_problem.amg_data);
     }
   }
+  else if(param.preconditioner == Preconditioner::Direct)
+  {
+    if(param.large_deformation)
+      preconditioner =
+        std::make_shared<PreconditionerDirect<NonLinearOperator<dim, Number>, Number>>(
+          elasticity_operator_nonlinear, false /* initialize */);
+    else
+      preconditioner = std::make_shared<PreconditionerDirect<LinearOperator<dim, Number>, Number>>(
+        elasticity_operator_linear, false /* initialize */);
+  }
   else
   {
     AssertThrow(false, dealii::ExcMessage("Specified preconditioner is not implemented!"));
@@ -1129,6 +1140,161 @@ Operator<dim, Number>::solve_linear(VectorType &       sol,
   // Set Dirichlet degrees of freedom according to Dirichlet boundary condition.
   elasticity_operator_linear.set_time(time);
   elasticity_operator_linear.set_inhomogeneous_constrained_values(sol);
+
+  return iterations;
+}
+
+template<int dim, typename Number>
+void
+Operator<dim, Number>::solve_linear_static(VectorType &       sol,
+                                           VectorType const & rhs,
+                                           double const       time) const
+{
+  AssertThrow(not param.large_deformation,
+              dealii::ExcMessage("solve_linear_static: linear problems only."));
+  if(param.preconditioner == Preconditioner::Direct)
+  {
+    update_elasticity_operator(compute_scaling_factor_mass(0.0, 0.0), time);
+    linear_solver->update_preconditioner(false);
+    preconditioner->vmult(sol, rhs);
+    elasticity_operator_linear.set_time(time);
+    elasticity_operator_linear.set_inhomogeneous_constrained_values(sol);
+  }
+  else
+    solve_linear(sol, rhs, 0.0, 0.0, time, false);
+}
+
+template<int dim, typename Number>
+void
+Operator<dim, Number>::solve_linear_transpose_dirichlet_cached(VectorType const & x_bar,
+                                                               double const       time) const
+{
+  AssertThrow(not param.large_deformation,
+              dealii::ExcMessage("Transpose of the Dirichlet data map: linear problems only."));
+
+  // q = [A_FF^{-1} x_bar_F; 0]
+  // x_bar in the layout of this operator (the caller's vector may have other ghost entries)
+  VectorType xb, q, t;
+  initialize_dof_vector(xb);
+  xb.copy_locally_owned_data_from(x_bar);
+  VectorType r(xb);
+  initialize_dof_vector(q);
+  initialize_dof_vector(t);
+  elasticity_operator_linear.set_constrained_dofs_to_zero(r);
+  update_elasticity_operator(compute_scaling_factor_mass(0.0, 0.0), time);
+  linear_solver->update_preconditioner(false);
+  if(param.preconditioner == Preconditioner::Direct)
+    preconditioner->vmult(q, r); // exact inverse, see solve_linear_static()
+  else
+    linear_solver->solve(q, r);
+  elasticity_operator_linear.set_constrained_dofs_to_zero(q);
+
+  // b_bar = x_bar - A q (all rows, the constrained ones are needed)
+  elasticity_operator_linear.evaluate_add_unconstrained(t, q);
+  VectorType b_bar(xb);
+  b_bar.add(-1.0, t);
+  b_bar.zero_out_ghost_values();
+
+  dirichlet_cached_data_transpose(b_bar);
+}
+
+template<int dim, typename Number>
+void
+Operator<dim, Number>::dirichlet_cached_data_transpose(VectorType & y) const
+{
+  // the faces in reverse order of set_inhomogeneous_constrained_values(): each face reads the dual
+  // values of its nodes, which it overwrites in the forward (consumed). Ghost entries are written
+  // by the forward without effect: they are zero here.
+  auto & container = const_cast<ContainerInterfaceData<1, dim, double> &>(
+    *boundary_descriptor->get_dirichlet_cached_data());
+  container.set_zero();
+  y.zero_out_ghost_values();
+  unsigned int const                                dof_index  = get_dof_index();
+  unsigned int const                                quad_index = get_quad_index_gauss_lobatto();
+  dealii::FEFaceEvaluation<dim, -1, 0, dim, Number> integrator(*matrix_free,
+                                                               true,
+                                                               dof_index,
+                                                               quad_index);
+  unsigned int const                                n_inner = matrix_free->n_inner_face_batches();
+  for(unsigned int face = n_inner + matrix_free->n_boundary_face_batches(); face-- > n_inner;)
+  {
+    if(boundary_descriptor->get_boundary_type(matrix_free->get_boundary_id(face)) !=
+       BoundaryType::DirichletCached)
+      continue;
+    integrator.reinit(face);
+    unsigned int const local_face = matrix_free->get_face_info(face).interior_face_no;
+    auto const &       nodal =
+      matrix_free->get_shape_info(dof_index, quad_index).face_to_cell_index_nodal[local_face];
+
+    // the lanes are written one after the other (a node shared by two faces of the batch takes
+    // the value of the last lane): reverse lane order, one lane at a time
+    for(unsigned int v = matrix_free->n_active_entries_per_face_batch(face); v-- > 0;)
+    {
+      integrator.read_dof_values_plain(y);
+      for(unsigned int q = 0; q < integrator.n_q_points; ++q)
+      {
+        auto                           value = integrator.get_dof_value(nodal[q]);
+        dealii::Tensor<1, dim, double> g;
+        for(unsigned int d = 0; d < dim; ++d)
+        {
+          g[d]        = value[d][v];
+          value[d][v] = 0.0;
+        }
+        container.set_data(quad_index, face, q, v, g);
+        integrator.submit_dof_value(value, nodal[q]);
+      }
+      integrator.set_dof_values_plain(y);
+      y.zero_out_ghost_values();
+    }
+  }
+}
+
+template<int dim, typename Number>
+void
+Operator<dim, Number>::apply_linearized(VectorType &       dst,
+                                        VectorType const & src,
+                                        VectorType const & linearization,
+                                        double const       scaling_factor_acceleration,
+                                        double const       scaling_factor_velocity,
+                                        double const       time) const
+{
+  double const scaling_factor_mass =
+    compute_scaling_factor_mass(scaling_factor_acceleration, scaling_factor_velocity);
+
+  update_elasticity_operator(scaling_factor_mass, time);
+
+  if(param.large_deformation)
+    elasticity_operator_nonlinear.set_solution_linearization(linearization);
+
+  apply_elasticity_operator(dst, src);
+}
+
+template<int dim, typename Number>
+unsigned int
+Operator<dim, Number>::solve_linearized(VectorType &       dst,
+                                        VectorType const & rhs,
+                                        VectorType const & linearization,
+                                        double const       scaling_factor_acceleration,
+                                        double const       scaling_factor_velocity,
+                                        double const       time) const
+{
+  double const scaling_factor_mass =
+    compute_scaling_factor_mass(scaling_factor_acceleration, scaling_factor_velocity);
+
+  update_elasticity_operator(scaling_factor_mass, time);
+
+  if(param.large_deformation)
+    elasticity_operator_nonlinear.set_solution_linearization(linearization);
+
+  linear_solver->update_preconditioner(false);
+
+  // homogeneous Dirichlet boundary conditions for sensitivity/adjoint problems
+  VectorType rhs_homogeneous(rhs);
+  affine_constraints.set_zero(rhs_homogeneous);
+
+  dst                           = 0.0;
+  unsigned int const iterations = linear_solver->solve(dst, rhs_homogeneous);
+  affine_constraints.set_zero(dst);
 
   return iterations;
 }
