@@ -207,13 +207,8 @@ struct Parameters
       first_state_tolerance_factor(1.0),
       linearized_tolerance_target(1.0),
       recycled_preconditioner(true),
-      linearized_initial_guess(false),
-      tangent_state_prediction(false),
-      affine_state_prediction(false),
-      affine_prediction_max_pairs(64),
       warm_start_absolute_tolerance(true),
       interface_equation(true),
-      linearized_history(30),
       recycle_time_steps(16),
       recycle_max_pairs(240),
       method_schedule(""),
@@ -233,16 +228,8 @@ struct Parameters
       native_tangent_step(1.e-2),
       full_state_tangent_step(1.e-4),
       area_ratio_from_state(false),
-      surrogate_diagnostics(false),
-      cheap_tangent_diagnostics(false),
-      tangent_initial_guess(false),
-      tangent_initial_guess_pairs(48),
-      tangent_initial_guess_accuracy(1.0),
-      fluid_krylov_recycling(0),
       tangent_difference_tolerance_factor(1.e4),
       lbfgs_memory(10),
-      gradient_subspace_minimization(false),
-      gradient_subspace_locality(10.0),
       lm_lambda_initial(1.e-2),
       lm_lambda_min(1.e-12),
       lm_lambda_max(1.e8),
@@ -274,8 +261,6 @@ struct Parameters
       qn_restart_factor(2.0),
       qn_initial_jacobian(QNInitialJacobian::Relaxation),
       warm_start(true),
-      adaptive_inner_tolerance(false),
-      inner_tolerance_safety(1.e-2),
       control_space(ControlSpace::Structure),
       control_degree_reduction(0),
       preconditioner(Preconditioner::None),
@@ -285,8 +270,6 @@ struct Parameters
       coarse_space_iterations(2),
       coarse_space_rebuild_interval(0),
       recycled_initial_preconditioner(false),
-      preconditioner_update_dt_change(0.0),
-      preconditioner_update_krylov(0.0),
       mismatch_metric(InterfaceMetric::L2),
       control_metric(InterfaceMetric::L2),
       sobolev_length_scale(1.0),
@@ -364,15 +347,6 @@ struct Parameters
         dealii::Patterns::Double(0.0),
         false);
       prm.add_parameter(
-        "LinearizedInitialGuess",
-        linearized_initial_guess,
-        "Linear fluid solves of S, S*: initial guess by least-squares projection "
-        "onto the previous right-hand sides and solutions, true residual, and a "
-        "tolerance relative to the right-hand side (solve skipped if the projection "
-        "is accurate enough).",
-        dealii::Patterns::Bool(),
-        false);
-      prm.add_parameter(
         "WarmStartAbsoluteTolerance",
         warm_start_absolute_tolerance,
         "WarmStart: the state solves that start from the previous iterate stop at the absolute "
@@ -380,41 +354,6 @@ struct Parameters
         "residual) instead of reducing their own initial residual.",
         dealii::Patterns::Bool(),
         false);
-      prm.add_parameter(
-        "AffineStatePrediction",
-        affine_state_prediction,
-        "All methods: within a time step the fluid is affine in its Dirichlet data w (the "
-        "structure velocity on the interface). The pairs (w_i, u_i) of the state solves and "
-        "(dw_j, du_j) of the tangent solves of the time step predict the fluid state of a new w "
-        "by least squares, u = u_k + sum a_l (u_l - u_k) + sum b_j du_j; the state solve starts "
-        "from this prediction and stops at the absolute accuracy of the solve from the "
-        "extrapolation (relative tolerance times its initial residual). Dual splitting (with "
-        "WarmStart and WarmStartAbsoluteTolerance, otherwise ignored): prediction of the initial "
-        "guesses of the pressure Poisson, viscous and penalty steps from the states and the "
-        "difference-quotient tangents of the time step.",
-        dealii::Patterns::Bool(),
-        false);
-      prm.add_parameter("AffinePredictionMaxPairs",
-                        affine_prediction_max_pairs,
-                        "AffineStatePrediction: maximum number of tangent pairs per time step "
-                        "(newest kept).",
-                        dealii::Patterns::Integer(1),
-                        false);
-      prm.add_parameter(
-        "TangentStatePrediction",
-        tangent_state_prediction,
-        "InterfaceNewton and the InterfaceEquation variants: the fluid is affine in "
-        "the interface data, so the fluid responses of the tangent solves of the Krylov method "
-        "predict the fluid state of the Newton step, u(g + a d) ~ u(g) + a sum_j c_j du_j. The "
-        "state solve starts from this prediction and stops at the absolute accuracy of the solve "
-        "from the extrapolation (relative tolerance times its initial residual).",
-        dealii::Patterns::Bool(),
-        false);
-      prm.add_parameter("LinearizedHistory",
-                        linearized_history,
-                        "LinearizedInitialGuess: number of stored right-hand sides/solutions.",
-                        dealii::Patterns::Integer(1),
-                        false);
       prm.add_parameter(
         "InterfaceEquation",
         interface_equation,
@@ -543,48 +482,6 @@ struct Parameters
                         dealii::Patterns::Integer(1),
                         false);
       prm.add_parameter(
-        "TangentInitialGuess",
-        tangent_initial_guess,
-        "Analytic tangent (coupled fluid solver): initial guess of the fluid solve from the "
-        "tangent responses of this and previous time steps (least squares in the interface data), "
-        "solved to the same absolute accuracy.",
-        dealii::Patterns::Bool(),
-        false);
-      prm.add_parameter("TangentInitialGuessPairs",
-                        tangent_initial_guess_pairs,
-                        "Maximal number of tangent responses kept for TangentInitialGuess.",
-                        dealii::Patterns::Integer(1),
-                        false);
-      prm.add_parameter(
-        "FluidKrylovRecycling",
-        fluid_krylov_recycling,
-        "Coupled fluid solver: number of previous solutions of the tangent (and of the adjoint) "
-        "fluid solves onto which the right-hand side is projected with the current matrix "
-        "(minimal residual initial guess; 0 = off). The solve then continues to the absolute "
-        "target times TangentInitialGuessAccuracy.",
-        dealii::Patterns::Integer(0),
-        false);
-      prm.add_parameter("TangentInitialGuessAccuracy",
-                        tangent_initial_guess_accuracy,
-                        "TangentInitialGuess: factor on the absolute target of the solve.",
-                        dealii::Patterns::Double(0.0),
-                        false);
-      prm.add_parameter("CheapTangentDiagnostics",
-                        cheap_tangent_diagnostics,
-                        "Diagnostics: contraction of a Newton step with a tangent whose linear "
-                        "fluid solve is truncated at relative accuracies 1e-1 ... 1e-3 "
-                        "(coupled solver; first iteration of each time step, generic methods).",
-                        dealii::Patterns::Bool(),
-                        false);
-      prm.add_parameter(
-        "SurrogateDiagnostics",
-        surrogate_diagnostics,
-        "Diagnostics of a structured tangent model S~ = I - F~ V (exact structure part, "
-        "least-squares fluid model from pairs of previous time steps): contraction of the model "
-        "Newton step at the first iteration of each time step (generic methods only).",
-        dealii::Patterns::Bool(),
-        false);
-      prm.add_parameter(
         "AreaRatioFromState",
         area_ratio_from_state,
         "GeometryInState with UseAreaScaling: area ratio j = da/dA of the structure load j g from "
@@ -642,22 +539,6 @@ struct Parameters
                         "Maximum trust-region radius.",
                         dealii::Patterns::Double(0.0),
                         false);
-      prm.add_parameter(
-        "GradientSubspaceMinimization",
-        gradient_subspace_minimization,
-        "SteepestDescent, LBFGS: instead of the line search along the direction d alone, minimise "
-        "the Gauss-Newton model in the span of the accepted steps of the solve (secant pairs "
-        "(s, m(g + s) - m(g))) and d (tangent pair (d, S d)), at most LBFGSMemory + 1 vectors.",
-        dealii::Patterns::Bool(),
-        false);
-      prm.add_parameter(
-        "GradientSubspaceLocality",
-        gradient_subspace_locality,
-        "GradientSubspaceMinimization: only secant pairs with ||m(g + s) - m(g)|| <= "
-        "GradientSubspaceLocality * ||m|| enter the subspace (pairs of large steps carry a "
-        "nonlinear error that is large compared to a small mismatch).",
-        dealii::Patterns::Double(0.0),
-        false);
       prm.add_parameter("TRPreconditioned",
                         tr_preconditioned,
                         "TrustRegion on the normal equations: preconditioned Steihaug-Toint CG "
@@ -823,19 +704,6 @@ struct Parameters
                         "suited for solvers with loose tolerances (e.g. dual splitting).",
                         dealii::Patterns::Bool(),
                         false);
-      prm.add_parameter("AdaptiveInnerTolerance",
-                        adaptive_inner_tolerance,
-                        "InterfaceQuasiNewton: solve the fluid with the relative tolerance scaled "
-                        "by min(1e8, max(1, safety * ||m|| / MismatchTolerance)) (capped at "
-                        "1e-2, never tighter than the original one). Pays off together with "
-                        "WarmStart.",
-                        dealii::Patterns::Bool(),
-                        false);
-      prm.add_parameter("InnerToleranceSafety",
-                        inner_tolerance_safety,
-                        "Safety factor of AdaptiveInnerTolerance.",
-                        dealii::Patterns::Double(0.0),
-                        false);
       prm.add_parameter("ControlSpace",
                         control_space,
                         "Interface space of the traction control (Fluid or Structure trace).",
@@ -868,8 +736,7 @@ struct Parameters
                         coarse_space_rebuild_interval,
                         "Preconditioner = CoarseSpace: rebuild the modes every this number of time "
                         "steps (0: only in the first time step). The coarse matrix E and U = S^* Z "
-                        "(k adjoint solves) follow PreconditionerUpdateInterval and "
-                        "PreconditionerUpdateDtChange.",
+                        "(k adjoint solves) follow PreconditionerUpdateInterval.",
                         dealii::Patterns::Integer(0),
                         false);
       prm.add_parameter(
@@ -891,20 +758,6 @@ struct Parameters
                         "FrozenJacobian: number of time steps between re-assemblies.",
                         dealii::Patterns::Integer(1),
                         false);
-      prm.add_parameter(
-        "PreconditionerUpdateTimeStepChange",
-        preconditioner_update_dt_change,
-        "FrozenJacobian: re-assemble if the time step size differs by more than this "
-        "relative amount from the one of the last assembly (0: off).",
-        dealii::Patterns::Double(0.0),
-        false);
-      prm.add_parameter(
-        "PreconditionerUpdateKrylov",
-        preconditioner_update_krylov,
-        "FrozenJacobian: re-assemble for the next time step if the Krylov iterations "
-        "per nonlinear iteration exceed this number (0: off).",
-        dealii::Patterns::Double(0.0),
-        false);
       prm.add_parameter("MismatchMetric",
                         mismatch_metric,
                         "Inner product of the mismatch (L2 or H12).",
@@ -937,13 +790,8 @@ struct Parameters
   double       first_state_tolerance_factor;
   double       linearized_tolerance_target;
   bool         recycled_preconditioner;
-  bool         linearized_initial_guess;
-  bool         tangent_state_prediction;
-  bool         affine_state_prediction;
-  unsigned int affine_prediction_max_pairs;
   bool         warm_start_absolute_tolerance;
   bool         interface_equation;
-  unsigned int linearized_history;
   unsigned int recycle_time_steps;
   unsigned int recycle_max_pairs;
   std::string  method_schedule;
@@ -963,16 +811,8 @@ struct Parameters
   double       native_tangent_step;
   double       full_state_tangent_step;
   bool         area_ratio_from_state;
-  bool         surrogate_diagnostics;
-  bool         cheap_tangent_diagnostics;
-  bool         tangent_initial_guess;
-  unsigned int tangent_initial_guess_pairs;
-  double       tangent_initial_guess_accuracy;
-  unsigned int fluid_krylov_recycling;
   double       tangent_difference_tolerance_factor;
   unsigned int lbfgs_memory;
-  bool         gradient_subspace_minimization;
-  double       gradient_subspace_locality;
   double       lm_lambda_initial;
   double       lm_lambda_min;
   double       lm_lambda_max;
@@ -1005,8 +845,6 @@ struct Parameters
   double            qn_restart_factor;
   QNInitialJacobian qn_initial_jacobian;
   bool              warm_start;
-  bool              adaptive_inner_tolerance;
-  double            inner_tolerance_safety;
   ControlSpace      control_space;
   unsigned int      control_degree_reduction;
   Preconditioner    preconditioner;
@@ -1016,8 +854,6 @@ struct Parameters
   unsigned int      coarse_space_iterations;
   unsigned int      coarse_space_rebuild_interval;
   bool              recycled_initial_preconditioner;
-  double            preconditioner_update_dt_change;
-  double            preconditioner_update_krylov;
   InterfaceMetric   mismatch_metric;
   InterfaceMetric   control_metric;
   double            sobolev_length_scale;

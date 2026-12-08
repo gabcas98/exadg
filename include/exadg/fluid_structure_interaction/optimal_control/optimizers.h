@@ -189,7 +189,6 @@ public:
     archive.scalar(lm_lambda, "Levenberg-Marquardt parameter");
     archive.scalar(tr_radius, "trust-region radius");
     archive.scalar(qn_relaxation, "secant relaxation");
-    archive.scalar(qn_last_initial_norm, "secant initial mismatch");
     archive.scalar(model_success_rate, "model step success rate");
     archive.scalar(model_solves_since_probe, "model step probe counter");
     vector_history(qn_history_G, "secant history G");
@@ -297,10 +296,6 @@ public:
     save_linearization();
     double const m0_norm = norm_mismatch(m);
     acceptance_norm      = machine_precision_norm(m0_norm);
-    if(param.surrogate_diagnostics)
-      problem.surrogate_diagnostics(m, pcout);
-    if(param.cheap_tangent_diagnostics)
-      problem.cheap_tangent_diagnostics(m, pcout);
 
     double r0_norm = 0.0;
 
@@ -325,10 +320,6 @@ public:
     // L-BFGS bookkeeping
     VectorType r_old, s_old;
     bool       has_pending_pair = false;
-
-    // GradientSubspaceMinimization: secant pairs (s, m(g + s) - m(g)) of the accepted steps
-    subspace_s.clear();
-    subspace_y.clear();
 
     for(unsigned int k = 0; k < param.max_iterations; ++k)
     {
@@ -449,23 +440,14 @@ public:
 
       bool step_accepted = false;
 
-      if(active_method == Method::SteepestDescent and use_gradient_subspace())
-      {
-        double slope = 0.0;
-        if(not preconditioned_gradient_direction(d, r, slope))
-          d.equ(-1.0, r);
-        step_accepted = subspace_gradient_step(g, m, J, r, d, trial_g, trial_m);
-      }
-      else if(active_method == Method::SteepestDescent)
+      if(active_method == Method::SteepestDescent)
       {
         double slope = 0.0;
         if(preconditioned_gradient_direction(d, r, slope))
         {
           // preconditioned steepest descent: d = -H H_A r ~ -(S^* S)^{-1} r, step length from the
           // exact quadratic model (one application of S, which also enriches H)
-          problem.begin_tangent_record();
-          double const dHd = hessian_quadratic_form(d);
-          problem.set_state_prediction(g, d, std::vector<double>(1, 1.0));
+          double const dHd    = hessian_quadratic_form(d);
           double const alpha0 = dHd > 0.0 ? -slope / dHd : 1.0;
           step_accepted       = armijo(g, m, J, d, slope, alpha0, trial_g, trial_m, false);
         }
@@ -522,23 +504,16 @@ public:
 
         VectorType g_old(g);
         r_old = r;
-        if(use_gradient_subspace())
-          step_accepted = subspace_gradient_step(g, m, J, r, d, trial_g, trial_m);
-        else
+        // with the recycled initial inverse Hessian: step length from the exact quadratic model
+        // (one application of S, which also enriches H)
+        double alpha0 = 1.0;
+        if(has_recycled_preconditioner())
         {
-          // with the recycled initial inverse Hessian: step length from the exact quadratic
-          // model (one application of S, which also enriches H and predicts the fluid state)
-          double alpha0 = 1.0;
-          if(has_recycled_preconditioner())
-          {
-            problem.begin_tangent_record();
-            double const dHd = hessian_quadratic_form(d);
-            problem.set_state_prediction(g, d, std::vector<double>(1, 1.0));
-            if(dHd > 0.0)
-              alpha0 = -slope / dHd;
-          }
-          step_accepted = armijo(g, m, J, d, slope, alpha0, trial_g, trial_m, false);
+          double const dHd = hessian_quadratic_form(d);
+          if(dHd > 0.0)
+            alpha0 = -slope / dHd;
         }
+        step_accepted = armijo(g, m, J, d, slope, alpha0, trial_g, trial_m, false);
         if(step_accepted)
         {
           s_old = g;
@@ -551,7 +526,6 @@ public:
         // Levenberg-Marquardt, trust region in the Krylov subspace of S d = -m
         VectorType b(m), Sd;
         b *= -1.0;
-        problem.begin_tangent_record();
         gmres(d, Sd, b, eta);
         step_accepted = subspace_step(g, m, J, d, trial_g, trial_m);
       }
@@ -560,9 +534,7 @@ public:
         // square, invertible S: the Gauss-Newton step solves S d = -m
         VectorType b(m), Sd;
         b *= -1.0;
-        problem.begin_tangent_record();
         gmres(d, Sd, b, eta);
-        problem.set_state_prediction(g, d, last_gmres_coefficients);
         double const slope = problem.inner_product_mismatch(m, Sd);
         if(slope >= 0.0)
         {
@@ -591,9 +563,7 @@ public:
       {
         VectorType b(m), Sd;
         b *= -1.0;
-        problem.begin_tangent_record();
         gmres(d, Sd, b, eta);
-        problem.set_state_prediction(g, d, last_gmres_coefficients);
         double const slope = problem.inner_product_mismatch(m, Sd);
         if(slope >= 0.0)
         {
@@ -652,18 +622,6 @@ public:
     return stats;
   }
 
-  // adaptive accuracy of the state solves: tolerances scaled by safety * ||m|| / tolerance
-  void
-  set_inner_tolerance(double const m_norm)
-  {
-    double factor = 1.0;
-    if(param.adaptive_inner_tolerance and m_norm > 0.0 and param.mismatch_tolerance > 0.0)
-      factor =
-        std::min(1.e8,
-                 std::max(1.0, param.inner_tolerance_safety * m_norm / param.mismatch_tolerance));
-    problem.set_state_tolerance_factor(factor);
-  }
-
   /*
    * Least-squares secant method (Anderson type II / IQN-ILS) for m(g) = 0:
    *   g_{k+1} = g_k - omega m_k - (dG - omega dM) c,  c = argmin ||m_k - dM c||_M,
@@ -679,16 +637,9 @@ public:
 
     VectorType m, g_old, m_old;
     problem.initialize_vector(m);
-    if(param.adaptive_inner_tolerance)
-    {
-      set_inner_tolerance(qn_last_initial_norm);
-      evaluate(m, g);
-    }
-    else
-      evaluate_first_state(m, g);
+    evaluate_first_state(m, g);
     save_linearization();
-    qn_last_initial_norm = norm_mismatch(m);
-    double const m0_norm = qn_last_initial_norm;
+    double const m0_norm = norm_mismatch(m);
 
     std::vector<VectorType> dG_now, dM_now;
 
@@ -834,7 +785,6 @@ public:
       g_old = g;
       m_old = m;
       g.add(1.0, step);
-      set_inner_tolerance(m_norm);
       evaluate(m, g);
       save_linearization();
       ++stats.iterations;
@@ -1593,7 +1543,6 @@ private:
 
     problem.initialize_vector(x);
     problem.initialize_vector(Sx);
-    last_gmres_coefficients.clear();
 
     double const beta = norm_mismatch(b);
     if(beta == 0.0)
@@ -1691,106 +1640,13 @@ private:
 
     for(unsigned int j = 0; j < k; ++j)
       x.add(y[j], Z[j]);
-    last_gmres_coefficients = y;
-    krylov_beta             = beta;
-    krylov_H                = H;
-    krylov_Z                = Z;
+    krylov_beta = beta;
+    krylov_H    = H;
+    krylov_Z    = Z;
 
     for(unsigned int j = 0; j < k; ++j)
       for(unsigned int i = 0; i < H[j].size() and i < V.size(); ++i)
         Sx.add(H[j][i] * y[j], V[i]);
-  }
-
-  bool
-  use_gradient_subspace() const
-  {
-    return param.gradient_subspace_minimization and param.regularization == 0.0;
-  }
-
-  /*
-   * GradientSubspaceMinimization: step of SteepestDescent / LBFGS that minimises the Gauss-Newton
-   * model 0.5 ||m + B c||^2 in the span of the accepted steps s_j of this solve and of the new
-   * direction d, with the images B = [m(g + s_j) - m(g) (secant pairs, exact also for the
-   * nonlinear mismatch), S d (one tangent solve, as for the step length of the line search)].
-   * Only secant pairs with ||y_j|| <= GradientSubspaceLocality ||m|| are used.
-   * For a linear mismatch this is GCR with the direction of the method as preconditioned
-   * residual. If the subspace step is not a descent direction for J, the minimiser along d alone
-   * is taken. The step is accepted with the Armijo condition starting at alpha = 1.
-   */
-  bool
-  subspace_gradient_step(VectorType &       g,
-                         VectorType &       m,
-                         double &           J,
-                         VectorType const & r,
-                         VectorType const & d,
-                         VectorType &       trial_g,
-                         VectorType &       trial_m)
-  {
-    VectorType Sd;
-    problem.initialize_vector(Sd);
-    apply_S(Sd, d);
-
-    std::vector<VectorType const *> D, B;
-    double const                    m_norm = norm_mismatch(m);
-    for(unsigned int j = 0; j < subspace_s.size(); ++j)
-      if(norm_mismatch(subspace_y[j]) <= param.gradient_subspace_locality * m_norm)
-      {
-        D.push_back(&subspace_s[j]);
-        B.push_back(&subspace_y[j]);
-      }
-    D.push_back(&d);
-    B.push_back(&Sd);
-
-    // least squares min ||m + B c|| (normal equations, slightly regularised)
-    unsigned int const               k = D.size();
-    std::vector<std::vector<double>> A(k, std::vector<double>(k, 0.0)), I(A);
-    std::vector<double>              c(k, 0.0);
-    double                           max_diag = 0.0;
-    for(unsigned int i = 0; i < k; ++i)
-    {
-      c[i] = -problem.inner_product_mismatch(*B[i], m);
-      for(unsigned int j = 0; j <= i; ++j)
-        A[i][j] = A[j][i] = problem.inner_product_mismatch(*B[i], *B[j]);
-      I[i][i]  = 1.0;
-      max_diag = std::max(max_diag, A[i][i]);
-    }
-    if(not(max_diag > 0.0))
-      return false;
-
-    VectorType step;
-    problem.initialize_vector(step);
-    double slope = 0.0;
-    if(k > 1)
-    {
-      std::vector<double> const y = solve_small(A, I, c, 1.e-12 * max_diag);
-      for(unsigned int j = 0; j < k; ++j)
-        step.add(y[j], *D[j]);
-      slope = problem.inner_product(r, step);
-    }
-    if(k == 1 or not is_descent(slope, r, step))
-    {
-      // minimiser of the model along d
-      step.equ(c[k - 1] / A[k - 1][k - 1], d);
-      slope = problem.inner_product(r, step);
-      if(not(slope < 0.0))
-        return false;
-    }
-
-    VectorType const g_old(g), m_old(m);
-    bool const       accepted = armijo(g, m, J, step, slope, 1.0, trial_g, trial_m, false);
-    if(accepted)
-    {
-      subspace_s.emplace_back(g);
-      subspace_s.back().add(-1.0, g_old);
-      subspace_y.emplace_back(m);
-      subspace_y.back().add(-1.0, m_old);
-      while(subspace_s.size() > param.lbfgs_memory)
-      {
-        subspace_s.pop_front();
-        subspace_y.pop_front();
-      }
-    }
-    return accepted;
   }
 
   void
@@ -2034,7 +1890,6 @@ private:
       d = 0.0;
       for(unsigned int j = 0; j < y.size(); ++j)
         d.add(y[j], krylov_Z[j]);
-      problem.set_state_prediction(g, d, y);
 
       trial_g = g;
       trial_g.add(1.0, d);
@@ -2318,9 +2173,7 @@ private:
 
   Statistics stats;
 
-  // coefficients of the last GMRES solution x = sum_j c_j z_j in the search directions z_j, and
-  // its Arnoldi data (unrotated Hessenberg columns, search directions, ||b||)
-  std::vector<double>              last_gmres_coefficients;
+  // Arnoldi data of the last GMRES solve (unrotated Hessenberg columns, search directions, ||b||)
   std::vector<std::vector<double>> krylov_H;
   std::vector<VectorType>          krylov_Z;
   double                           krylov_beta = 0.0;
@@ -2337,8 +2190,6 @@ private:
   double tr_radius;
 
   std::deque<VectorType> lbfgs_s, lbfgs_y;
-  // GradientSubspaceMinimization: steps and mismatch differences of the accepted steps
-  std::deque<VectorType> subspace_s, subspace_y;
 
   // InterfaceQuasiNewton: secant pairs of previous solves
   std::deque<std::vector<VectorType>> qn_history_G, qn_history_M;
@@ -2366,7 +2217,6 @@ public:
 
 private:
   std::deque<std::pair<VectorType, VectorType>> cg_pairs; // exact pairs (p, S^* S p)
-  double                                        qn_last_initial_norm = 0.0;
 };
 
 } // namespace OptimalControl

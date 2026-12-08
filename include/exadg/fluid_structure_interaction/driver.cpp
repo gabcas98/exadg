@@ -965,15 +965,7 @@ Driver<dim, Number>::solve_optimal_control() const
     if(oc_parameters.preconditioner == OptimalControl::Preconditioner::FrozenJacobian or
        oc_parameters.preconditioner == OptimalControl::Preconditioner::CoarseSpace)
     {
-      bool update = (oc_time_steps % oc_parameters.preconditioner_update_interval == 0);
-      // the frozen Jacobian depends on the time step size through the single-field operators
-      double const dt = fluid->time_integrator->get_time_step_size();
-      if(oc_parameters.preconditioner_update_dt_change > 0.0 and
-         oc_problem->jacobian_time_step > 0.0 and
-         std::abs(dt - oc_problem->jacobian_time_step) >
-           oc_parameters.preconditioner_update_dt_change * oc_problem->jacobian_time_step)
-        update = true;
-      if(update)
+      if(oc_time_steps % oc_parameters.preconditioner_update_interval == 0)
         oc_problem->request_preconditioner_update();
     }
 
@@ -1071,12 +1063,6 @@ Driver<dim, Number>::solve_optimal_control() const
         else
           oc_not_converged_in_row = 0;
       }
-      // the frozen Jacobian no longer represents S: re-assemble for the next time step
-      if(oc_parameters.preconditioner == OptimalControl::Preconditioner::FrozenJacobian and
-         oc_parameters.preconditioner_update_krylov > 0.0 and
-         double(stats.krylov_iterations) >
-           oc_parameters.preconditioner_update_krylov * std::max(1u, stats.iterations))
-        oc_problem->request_preconditioner_update();
       ++oc_geometry_iterations;
 
       displacement_previous = displacement_geometry;
@@ -1228,15 +1214,7 @@ Driver<dim, Number>::print_performance_results(double const total_time) const
        "Krylov iterations",
        "Frozen-Jacobian assemblies (total)",
        "Linearized fluid solves",
-       "  of which skipped (projection)",
        "Linearized fluid Krylov iterations",
-       "Predicted fluid states",
-       "  remainder outside the affine span",
-       "Projected fluid solves (recycling)",
-       "  applications of A to refresh the images",
-       "  wall time of the refresh [s] (total)",
-       "Predicted tangent solves",
-       "  remainder outside the span",
        "Unconverged steps (total)",
        "Recycled-history restarts (total)",
        "Model steps d = -H m (ModelNewtonSteps)",
@@ -1264,15 +1242,7 @@ Driver<dim, Number>::print_performance_results(double const total_time) const
        oc_statistics.krylov_iterations / n,
        double(oc_problem->jacobian_assemblies),
        oc_problem->linearized_solves / n,
-       oc_problem->linearized_solves_skipped / n,
        oc_problem->linearized_krylov_iterations / n,
-       oc_problem->predicted_states / n,
-       oc_problem->affine_remainder_sum / std::max(1.0, double(oc_problem->predicted_states)),
-       oc_problem->pool_projections / n,
-       oc_problem->pool_matvecs / n,
-       oc_problem->time_pool_refresh,
-       oc_problem->tangent_predictions / n,
-       oc_problem->tangent_remainder_sum / std::max(1.0, double(oc_problem->tangent_predictions)),
        double(oc_not_converged),
        double(oc_optimizer->recycled_restarts),
        oc_optimizer->model_steps_tried / n,

@@ -40,7 +40,7 @@
 fluid--structure interaction in a high-order DG framework:\\
 formulations, exact derivatives and the role of the interface discretisation}
 \author{Gabriel Cassese}
-\date{November 2026}
+\date{December 2026}
 
 \begin{document}
 \maketitle
@@ -64,9 +64,9 @@ no-slip condition on unresolved boundary layers; a native-traction formulation, 
 Dirichlet--Neumann fixed point, reproduces it exactly, and we derive its exact discrete adjoint.
 We then make all methods efficient without assembling interface matrices: recycled inverses from
 exact derivative pairs, forcing terms and derivative accuracies tied to the coupling tolerance,
-Lagrange predictors of the control, affine predictions of the fluid state, Krylov recycling of the
-linearised fluid solves, a state map that does not depend on the iteration history, an explicit
-treatment of the geometry, and a coupling tolerance matched to the time discretisation error. A
+Lagrange predictors of the control, warm-started fluid solves with absolute targets, a state map
+that does not depend on the iteration history, an explicit treatment of the geometry, and a
+coupling tolerance matched to the time discretisation error. A
 cost analysis shows that every method needs a few fresh directions per time step, whose number
 grows with the logarithm of the ratio between predictor error and tolerance, and that solving
 fluid and structure simultaneously cannot reduce the wall time, because the 2-cyclic Jacobian of
@@ -100,7 +100,12 @@ structure, and a deflation--Chebyshev bound on the number of Krylov directions p
 exceeds GMRES by one to two iterations in all $13$ measured spectra, explains the cost of every
 method by the number of mesh-independent outliers, and, through Weyl's law, the many outliers of a
 two-dimensional interface. The evaluation-based transfer of the native scheme is not adjoint, but
-more accurate on coarse fluid meshes.
+more accurate on coarse fluid meshes. With the geometry inside the state, the analytic shape
+derivative of the fluid step and of the traction makes interface Newton an exact Newton method:
+on strongly nonlinear steps it needs one iteration and two states per step, and with recycled
+inverses and a tolerance tied to the time error it costs $0.78$ (FSI2), $0.34$ (FSI3) and $0.45$
+(pressure wave) of the secant method; on a fine grid it reproduces the FSI3 benchmark within $3.6\%$
+at $0.46$ of the cost of the secant method. This configuration is the default.
 \end{abstract}
 
 \noindent\textbf{Keywords:} fluid--structure interaction; partitioned coupling; optimisation-based
@@ -893,6 +898,10 @@ time step span part of the new step: the part of $w-w_k$ outside the span of the
 for the secant method and $1$--$5\%$ for IN. The state solve stops at the absolute accuracy of the
 solve from the extrapolation, as in \cref{sec:fast_ingredients}.
 
+Both predictions were removed from the code after the study of \cref{sec:exact_newton}: with
+warm-started state solves (\cref{sec:absolute_target}) and the exact Newton step they gave no
+measurable gain. The stopping rule with the absolute target remains.
+
 \subsection{Inexact evaluations and the noise floor}\label{sec:noise}
 
 The single-field solvers are iterative and stop at finite tolerances, so that the computed residual is a perturbation of $m$. Whether this perturbation is harmless depends on its dependence on the iteration.
@@ -950,7 +959,8 @@ to the absolute target $\eta\|b\|$. A solved system adds the pair $(x,b)$ with $
 solves use a second pool). A cheaper variant uses a least-squares fit in the interface data
 instead of the residual, $x_0=\sum_ja_j\,\delta u_j$ with
 $a=\arg\min\|w-\sum_ja_jw_j\|$ over previous tangent pairs $(w_j,\delta u_j)$, which ignores the
-change of $A$ (\code{TangentInitialGuess}).
+change of $A$ (\code{TangentInitialGuess}). Both were removed from the code after the study of
+\cref{sec:exact_newton} (no gain with the recycled inverses and the loose tangent tolerances).
 
 \subsection{Subproblem solvers}\label{sec:subsolvers}
 
@@ -3943,6 +3953,302 @@ spectrum (coarse space, recycled inverses: deflation of the outliers) or the red
 remains the evaluation, which is more accurate on coarse fluid meshes; the mortar transfer is the
 one for which the theory is exact and the force transfer conservative.
 
+\subsection{Exact Newton with the shape derivative: defaults and validation}\label{sec:exact_newton}
+
+With the geometry inside the state map (\code{GeometryInState}), the fluid grid follows the
+structure displacement through the ALE problem in every evaluation, and the interface Jacobian
+contains the sensitivity of the fluid step and of the traction to the grid. All earlier sections
+neglect this term, so that interface Newton with the implicit geometry is an inexact Newton method
+(\cref{sec:newton_error}). This section adds the term, measures what the exact Jacobian buys on
+strongly nonlinear steps, fixes the default configuration on that basis, and validates it on
+smaller time steps, a fine grid, FSI3 and the three-dimensional pressure wave.
+
+\paragraph{Shape derivative.} For a grid perturbation $\delta x$, the derivative of the discrete
+residual of the coupled fluid step at the state of the step is assembled term by term: mass,
+gradient and divergence, the viscous SIPG term including the derivative of its penalty parameter,
+the ALE convective term including the grid velocity, the divergence and continuity penalty terms,
+and the nodal and flux interface traction. With $\delta x=E_{\mathrm{ale}}\,\delta d$, the ALE
+extension of the interface displacement $\delta d=c_v^{-1}y$ of the tangent (\cref{sec:native_adjoint}),
+the tangent becomes
+\[
+  S v = v - \Pis P_f\big(T_u\,\delta u + T_x\,\delta x\big),\qquad
+  A\,\delta u = D\,y - R_x\,\delta x,
+\]
+with the residual and traction derivatives $R_x$, $T_x$ (\code{shape_derivative.h},
+\code{ShapeDerivativeTangent}). The adjoint applies the transposes of all terms, obtained by
+coefficient extraction, the transposes of the penalty-parameter chains, of the traction
+interpolation and of the ALE extension (a transposed Dirichlet solve of the mesh-motion operator,
+elasticity in 2D and Poisson in 3D). The derivative of the upwind flux uses the Jacobian columns
+along the unit vectors: on the interface $(u-w)\cdot n\approx0$, the kink of $|\cdot|$, so that a
+difference along the perturbation itself is not linear in it. Each term was verified against central
+differences of the ExaDG operators: all converge as $O(\varepsilon^2)$ to round-off, except where
+the upwind and the SIPG penalty $\max(\tau^-,\tau^+)$ are evaluated at their kinks (plateaus of
+$5\cdot10^{-6}$ near the interface; on the regular tube mesh of the pressure wave nearly every face
+is a tie). The full tangent passes the Taylor test with ratio $4.000$, the adjoint test reaches
+$1.2\cdot10^{-11}$ (2D) and $2.1\cdot10^{-11}$ (3D). A central difference of the whole state map
+agrees with the analytic tangent only to the accuracy of the structure solves: with the default
+structure tolerances (Newton and linear solver $10^{-6}$ relative) the difference levels off at
+$4\cdot10^{-6}$, with tight ones (Newton $10^{-10}$, linear $10^{-12}$) at $3\cdot10^{-8}$; the
+analytic tangent is the same in both cases. The verification (\code{VerifyDerivatives}) therefore
+needs tight structure, mesh-motion and fluid tolerances and \code{AreaRatioFromState = false}; in
+production, tighter linearised structure solves would not change the Newton iteration, which is
+inexact by design (\cref{sec:newton_error}). The same structure tolerance limits the
+reproducibility of a restart from a checkpoint ($10^{-5}$ in the interface forces, $10^{-10}$ with
+linear structure solves to $10^{-12}$), because the preconditioner of the structure is rebuilt.
+
+Per tangent the shape terms cost $1.2$~ms in 2D against $3.2$~ms for the linear fluid solve at
+the loose accuracy of a tangent, after caching the interpolation weights of the grid representation
+and the linear coefficients of the SIPG penalty and reusing the right-hand side of zero data and the
+direct preconditioner of the ALE problem within a time step; in 3D the residual derivative costs
+$17$~ms against $428$~ms for the linear fluid solve. With the dual-splitting solver the analytic tangent is not available; a forward difference
+of the whole state map (\code{NativeTangentDifference = FullState}) contains the shape derivative,
+cuts the Newton iterations on the window below by $31\%$ ($5.46\to3.75$) and has no unconverged
+step where the secant method stagnates in $315$ of $1000$ steps, but each tangent is a full state
+solve and interface Newton is $1.7$--$2.4$ times slower than the secant method.
+
+\paragraph{A strongly nonlinear window.} FSI2 (fluid $Q_3$ refined once, structure $Q_4$,
+$\Delta t=10^{-3}$, coupled fluid solver, flux traction) is integrated with the secant method to
+$t=12.5$~s, where the flag oscillates with its full amplitude; every method then continues from a
+checkpoint over $[12.5,13.5]$ (1000 steps, one run at a time, $2$ processes). At the tolerance used
+so far, the noise floor $\sqrt{\kappa\epsilon}\,\|m^{(0)}\|_{\M}$ with $\kappa=100$
+(\code{MachinePrecisionAcceptance}, without which $21$--$47\%$ of the steps of all methods end
+unconverged at the noise of the fluid solves), the exact Jacobian restores the quadratic
+convergence of Newton's method (one example step: $3.3\cdot10^{-2}\to1.4\cdot10^{-9}$ in one
+iteration), halves the Newton iterations ($3.45\to1.99$) and cuts the tangent solves by $38\%$;
+with the recycled inverses interface Newton is $15$--$20\%$ faster than the secant method, without
+the shape derivative $18\%$ slower. The trajectories of all variants agree to $2\cdot10^{-12}$.
+
+A tolerance at the noise floor, however, reduces the mismatch by seven orders of magnitude in
+every step, while the time error of $\Delta t=10^{-3}$ is $1.0\cdot10^{-3}$ ($d_x$) and
+$7\cdot10^{-4}$ ($d_y$) of the maximal displacement (differences between $\Delta t$, $\Delta t/2$,
+$\Delta t/4$ shrink by $3.9$--$4.0$). With the tolerance tied to it, $\|m\|_{\M}\le c\|m^{(0)}\|_{\M}$
+(\code{MismatchReduction}), and warm-started state solves that stop at the accuracy of the cold
+solve of the step (\code{WarmStart}, \code{WarmStartAbsoluteTolerance}),
+\cref{tab:exact_fsi2} shows that interface Newton needs the minimum of one iteration and two states
+per step and is $20\%$ faster than the secant method at the same $c$, three times faster than at
+the noise floor. With $c=10^{-3}$ the coupling error stays four to five orders of magnitude below
+the time error. The trust-region method then never rejects a step and coincides with interface
+Newton; L-BFGS and steepest descent need the recycled inverses (without them about $100$ and
+$200$ iterations per step).
+
+\begin{table}[ht]\centering
+\caption{FSI2, window $[12.5,13.5]$ from a checkpoint, coupled solver, warm-started state solves:
+iterations, states, tangent (and adjoint) solves and wall time per step; deviation of the tip
+displacement ($d_x$/$d_y$) from the secant method at the noise floor, relative to its maximum. Time
+error of $\Delta t$: $1.0\cdot10^{-3}$/$7\cdot10^{-4}$.}\label{tab:exact_fsi2}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+method, tolerance & it & states & $S$ ($S^*$) & ms/step & deviation\\
+\midrule
+secant, noise floor (reference) & 10.86 & 11.87 & -- & 100 & --\\
+IN exact, $c=10^{-5}$ & 1.52 & 2.52 & 9.9 & 111 & $1\cdot10^{-10}$/$7\cdot10^{-11}$\\
+secant, $c=10^{-4}$ & 7.08 & 8.08 & -- & 86 & $2\cdot10^{-9}$/$2\cdot10^{-9}$\\
+IN exact, $c=10^{-4}$ & 1.05 & 2.05 & 6.6 & 78 & $1\cdot10^{-9}$/$1.5\cdot10^{-9}$\\
+secant, $c=10^{-3}$ & 6.05 & 7.05 & -- & 78 & $4\cdot10^{-8}$/$4\cdot10^{-8}$\\
+\textbf{IN exact}, $c=10^{-3}$ & 1.00 & 2.00 & 5.3 & \textbf{61} & $3\cdot10^{-8}$/$2\cdot10^{-8}$\\
+TR, $c=10^{-3}$ & 1.00 & 2.00 & 5.3 & 61 & $3\cdot10^{-8}$/$2\cdot10^{-8}$\\
+L-BFGS, recycled inverses, $c=10^{-3}$ & 2.17 & 3.17 & 2.1 (2.1) & 66 & $4\cdot10^{-9}$/$4\cdot10^{-9}$\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{FSI3.} The same comparison on FSI3 ($\Delta t=5\cdot10^{-4}$, window $[6,6.5]$ from a
+checkpoint of the secant method, time error $3.4\cdot10^{-4}$ of the amplitude, $c=10^{-3}$)
+separates the two ingredients (\cref{tab:exact_fsi3}). The secant method needs ten iterations per
+step, against six on FSI2 (stronger added mass). The exact Jacobian halves the Newton iterations
+($1.9\to1.02$), but only together with the recycled inverses does it reduce the cost: without them
+the exact and the frozen tangent cost the same, with them interface Newton costs $0.34$ of the
+secant method. No method has an unconverged step, and all deviations are four orders of magnitude
+below the time error.
+
+\begin{table}[ht]\centering
+\caption{FSI3, window $[6,6.5]$ (1000 steps) from a checkpoint, coupled solver, $c=10^{-3}$,
+$2$ processes: per step iterations, states, tangent (and adjoint) solves, wall time, and the
+maximal deviation of the tip displacement from the secant method at the noise floor relative to
+the amplitude (time error $3.4\cdot10^{-4}$).}\label{tab:exact_fsi3}
+\begin{tabular}{lccccc}
+\toprule
+method & it & states & $S$ ($S^*$) & ms/step & deviation\\
+\midrule
+secant & 9.98 & 10.98 & -- & 117 & $3.1\cdot10^{-8}$\\
+\textbf{IN exact, recycled inverses} & 1.02 & 2.02 & 2.4 & \textbf{40} & $2.9\cdot10^{-8}$\\
+IN frozen geometry, recycled inverses & 1.89 & 2.89 & 4.7 & 57 & $1.3\cdot10^{-8}$\\
+IN exact & 1.09 & 2.09 & 9.3 & 78 & $2.6\cdot10^{-8}$\\
+IN frozen geometry & 1.91 & 2.91 & 14.0 & 79 & $1.2\cdot10^{-8}$\\
+TR, LM & 1.09 & 2.09 & 9.3 & 78 & $2.6\cdot10^{-8}$\\
+L-BFGS, recycled inverses & 2.31 & 3.31 & 2.2 (2.2) & 65 & $1.2\cdot10^{-8}$\\
+SD, recycled inverses & 2.62 & 3.63 & 2.5 (2.5) & 73 & $5.8\cdot10^{-9}$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Fluid tolerances.} With $c=10^{-3}$ the coupling needs the mismatch only to about
+$10^{-3}$ of $\|m^{(0)}\|_{\M}$, but each state solve still reduced the fluid residual by
+$10^{-12}$. Loosening the tolerances of the first state of each solve (the extrapolated control,
+whose mismatch only sets the tolerance and the first step; \code{FirstStateToleranceFactor}) and
+the nominal relative tolerance of the coupled solver (\code{CoupledSolverRelTol}) gives
+\cref{tab:fluid_tolerances}. Both reach the same limit, a fluid tolerance of about $10^{-7}$
+(FSI2) or $10^{-8}$ (FSI3), where the noise of the fluid solve reaches $c\|m^{(0)}\|_{\M}$ and the
+Newton step needs a second iteration; below it the deviation stays at $1$--$3\cdot10^{-8}$. With
+the nominal tolerance at $10^{-10}$, two orders of magnitude below the limit, a loose first state
+saves a further $6\%$ of the fluid iterations on FSI2 and nothing on FSI3; it stays off by default,
+because its safe value depends on the nominal tolerance.
+
+\begin{table}[ht]\centering
+\caption{Fluid tolerances in the windows of \cref{tab:exact_fsi2,tab:exact_fsi3} (IN exact with
+recycled inverses, $c=10^{-3}$): Newton iterations, fluid FGMRES iterations and wall time per step
+(times $\pm5\%$, machine in interactive use).}\label{tab:fluid_tolerances}
+\begin{tabular}{lccc}
+\toprule
+& FSI2: it / FGMRES / ms & FSI3: it / ms & unconverged (FSI2)\\
+\midrule
+\multicolumn{4}{l}{\emph{factor on the tolerances of the first state} (nominal $10^{-12}$)}\\
+$1$ & 1.00 / 241 / 65.5 & 1.02 / 46.8 & 0\\
+$10^{3}$ & 1.00 / 222 / 62.1 & 1.02 / 43.3 & 0\\
+$10^{4}$ & 1.01 / 216 / 61.7 & 1.04 / 42.1 & 0\\
+$10^{5}$ & 1.13 / 222 / 62.8 & 1.54 / 57.4 & 0\\
+$10^{6}$ & 1.97 / 312 / 93.9 & -- & 0\\
+\midrule
+\multicolumn{4}{l}{\emph{nominal relative tolerance of the coupled solver}}\\
+$10^{-10}$ & 1.00 / 217 / -- & 1.02 / 34.6 & 0\\
+$10^{-9}$ & 1.00 / 202 / 56.6 & 1.02 / 31.7 & 0\\
+$10^{-8}$ & 1.01 / 188 / 53.9 & 1.12 / 30.2 & 0\\
+$10^{-7}$ & 9.65 / 513 / 187 & -- & 31\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Defaults.} The defaults of the subsection \code{OptimalControl} are now the fastest
+configuration found here: interface Newton on the interface equation with the analytic tangent
+including the shape derivative and the geometry in the state; recycled inverses ($16$ time steps,
+$240$ pairs); warm-started state solves with the absolute target of the cold solve;
+$c=10^{-3}$, $\kappa=100$ and the mismatch criterion; forcing terms $\eta\le10^{-2}$ tied to the
+tolerance (\code{ForcingTermTarget}~$=1$, \code{LinearizedToleranceTarget}~$=1$,
+\code{LinearizedToleranceFactor}~$=10^3$). The input \code{input_optimal_control.json} of the
+application sets \code{CoupledSolverRelTol}~$=10^{-10}$. The secant method still runs with the
+projection-type fluid solvers, for which the shape derivative is not built; interface Newton
+with such a solver stops at the setup with a message that points to the secant method or to the
+difference tangent. Started from rest with these defaults alone, FSI2 runs to $t=13.5$~s in
+$478$~s without an unconverged step (the secant pre-run of the window, at the noise floor and
+without warm start, took $2397$~s to $t=12.5$~s); on $[12.5,13.5]$ the tip displacement is within
+$1.6\cdot10^{-6}$ of the reference, and mean, amplitude and period agree to all printed digits.
+
+\paragraph{Smaller time steps.} The margin between the noise of the fluid solves and the tolerance
+$c\|m^{(0)}\|_{\M}$ shrinks with $\Delta t$, since the predictor error shrinks; at $\Delta t/2$ and
+$\Delta t/4$ the noise-floor tolerance of the reference left $40\%$ and $97\%$ of the steps
+unconverged. \Cref{tab:exact_dt} repeats the FSI2 window with the defaults and smaller time steps
+from the same checkpoint (variable-step BDF coefficients at the switch). Down to $\Delta t/4$ the
+coupling error stays four to five orders of magnitude below the time error, no step is
+unconverged, and the cost per step decreases with $\Delta t$, because the predictor and the
+recycled pairs improve. At $\Delta t/8$ the growing high-frequency mode of \cref{sec:instabilities}
+appears from $t\approx12.8$~s, identical with $c=10^{-6}$ (trajectories within $10^{-8}$): it does
+not depend on the coupling. Its angular frequency satisfies $\omega\Delta t\approx0.57$ here
+($721$~Hz at $\Delta t=1.25\cdot10^{-4}$) as in \cref{sec:instabilities} ($300$--$420$~Hz at
+$\Delta t\approx3\cdot10^{-4}$, $\omega\Delta t\approx0.6$): the frequency scales with $1/\Delta t$, so
+the mode belongs to the time discretisation, not to the structure. A single step at
+$t=12.5205$ ends unconverged after a failed line search at $\|m\|_{\M}=4.1\cdot10^{-4}$, well before the
+onset.
+
+\begin{table}[ht]\centering
+\caption{FSI2 window $[12.5,13.5]$ with the defaults and smaller time steps: coupling error
+(deviation from the secant method at the noise floor with the same $\Delta t$) and time error
+(Richardson estimate from $\Delta t$, $\Delta t/2$, $\Delta t/4$), both relative to the maximal
+displacement; per step iterations, states, tangent solves and wall time of the coupling; total wall
+time of the window, in brackets that of the secant method at the noise floor.}\label{tab:exact_dt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccccccc}
+\toprule
+$\Delta t$ & coupling error & time error & it & states & $S$ & ms/step & unconverged & total (secant)\\
+\midrule
+$10^{-3}$ & $5.8\cdot10^{-9}$ & $7.3\cdot10^{-4}$ & 1.08 & 2.02 & 2.70 & 43 & 0 & 44~s (103~s)\\
+$5\cdot10^{-4}$ & $6.5\cdot10^{-9}$ & $1.8\cdot10^{-4}$ & 1.02 & 2.03 & 2.18 & 33 & 0 & 67~s (218~s)\\
+$2.5\cdot10^{-4}$ & $1.8\cdot10^{-9}$ & $4.6\cdot10^{-5}$ & 1.00 & 2.02 & 1.77 & 24 & 0 & 98~s (500~s)\\
+$1.25\cdot10^{-4}$ & -- & -- & 1.21 & 2.46 & 2.28 & 32 & 1 & unstable from $12.8$~s\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\paragraph{FSI3 on a fine grid.} The windows above use a coarse fluid grid, on which the
+amplitudes are $11$--$13\%$ below the benchmark. FSI3 with fluid $Q_8$ refined once ($22032$
+velocity unknowns, mapping of degree $4$, stiffened mesh motion \eqref{eq:ale_stiffening}, flux
+traction), structure $Q_4$, the coupled solver with a multigrid velocity block
+(\code{CoupledVelocityPreconditioner = Multigrid}; with the inverse mass matrix the first $20$ time
+steps took four times longer), adaptive time step with CFL $0.5$ ($\Delta t\approx2.1\cdot10^{-4}$ on the limit
+cycle) and the defaults ran from rest to $t=7.5$~s ($30331$ steps, $12.8$~h on $4$ processes)
+without an unconverged step; the oscillation is saturated from $t\approx5.5$~s.
+\Cref{tab:fsi3_fine} compares the tip displacement with the benchmark: the amplitudes are $2.2\%$
+($d_y$) and $3.6\%$ ($d_x$) below it, against $13\%$ on the coarse grid, and the frequencies agree
+within $3\%$. On FSI2 the step from $Q_8$ refined once to $Q_6$ refined twice changed the amplitude by
+$0.3\%$ (\cref{tab:final}); the remaining difference is of the order of the time and spatial
+discretisation errors and of the reference itself, not of the coupling. From a checkpoint at
+$t=6$~s, the window $[6,6.5]$ (2444 steps) costs $3696$~s with the defaults and $7987$~s with the
+secant method at the same tolerance ($10.4$ iterations, $11.5$ states per step against $1.04$
+iterations, $1.98$ states and $2.30$ tangents), a ratio of $0.46$ against $0.34$ on the coarse
+grid; the trajectories of the two methods and of the run from rest agree to $10^{-10}$. The
+iteration counts are those of the coarse grid; the tangents take $1156$~s of the $3696$~s of
+interface Newton ($24$ FGMRES iterations per tangent solve, against about $18$ on the coarse grid),
+so that the higher ratio comes from the states, not from the tangents.
+
+\begin{table}[ht]\centering
+\caption{FSI3, tip displacement on the limit cycle ($t\ge6$~s): mean $\pm$ amplitude
+[frequency], $10^{-3}$, with mean and amplitude from maximum and minimum of each period.}\label{tab:fsi3_fine}
+\begin{tabular}{lcc}
+\toprule
+& $d_x(A)$ & $d_y(A)$\\
+\midrule
+Turek--Hron \cite{TurekHron2006} & $-2.69\pm2.53$ [10.9] & $1.48\pm34.38$ [5.3]\\
+fluid $Q_8$ refined once, defaults & $-2.65\pm2.44$ [10.88] & $1.26\pm33.61$ [5.44]\\
+fluid $Q_3$ refined once & $-2.07\pm1.97$ [11.26] & $0.99\pm29.87$ [5.63]\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{The pressure wave.} Configuration B of \cref{sec:pressure_wave} (fluid $Q_2$, wall
+$Q_2$, coupled solver with relative tolerance $10^{-10}$, $t\in[0,20]$~ms, $4$ processes, one run
+at a time) checks the defaults in three dimensions (\cref{tab:pw_defaults}). They are $2.2$ times
+faster than the secant method with the same stopping criterion, but here one Newton step per time
+step does not reach the error that the reduction $c=10^{-3}$ suggests: the deviation from a tight
+reference is $1.1\cdot10^{-3}$ of the peak, twice that of the secant method. With $c=10^{-4}$ it
+drops to $4.5\cdot10^{-5}$, eleven times below the secant method, at $0.66$ of its cost. Both are far
+below the discretisation error ($4.5\%$ between the two fluid solvers, \cref{sec:pressure_wave}), so
+that $c=10^{-3}$ remains adequate; in three dimensions it corresponds to a relative error of about
+$10^{-3}$, not $10^{-5}$ as in two.
+
+\begin{table}[ht]\centering
+\caption{Pressure wave, configuration B, coupled solver: wall time, per step iterations, states and
+tangent solves, and maximal deviation of $d_r$ from the secant method with $c=10^{-8}$ ($1119$~s,
+$31$ steps above that reduction), relative to its peak.}\label{tab:pw_defaults}
+\begin{tabular}{lccccc}
+\toprule
+method & wall & it & states & $S$ & deviation\\
+\midrule
+secant, $c=10^{-3}$ & 783~s & 10.01 & 11.01 & -- & $5.1\cdot10^{-4}$\\
+\textbf{defaults} ($c=10^{-3}$) & \textbf{349~s} & 1.03 & 2.03 & 3.90 & $1.1\cdot10^{-3}$\\
+defaults, $c=10^{-4}$ & 513~s & 1.37 & 2.37 & 6.22 & $4.5\cdot10^{-5}$\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Options removed.} After these studies the options without measurable gain were removed
+from the code: the affine prediction of the fluid state for the coupled and the dual-splitting
+solver (\code{AffineStatePrediction}, \code{AffinePredictionMaxPairs}) and its predecessor from the
+tangent responses (\code{TangentStatePrediction}), the projected initial guesses of the linearised
+fluid solves (\code{LinearizedInitialGuess}, \code{LinearizedHistory}), the tangent initial guess
+(\code{TangentInitialGuess}, \code{TangentInitialGuessPairs}, \code{TangentInitialGuessAccuracy}),
+the Krylov recycling of the linearised fluid solves (\code{FluidKrylovRecycling}), the adaptive inner
+tolerance of the secant method (\code{AdaptiveInnerTolerance}, \code{InnerToleranceSafety}),
+superseded by the warm start with absolute targets, the subspace minimisation of the gradient
+methods (\code{GradientSubspaceMinimization}, \code{GradientSubspaceLocality}), the refresh criteria
+of the frozen Jacobian (\code{PreconditionerUpdateTimeStepChange},
+\code{PreconditionerUpdateKrylov}) and the diagnostics of \cref{sec:fast_derivatives,sec:fast_fluid}
+(\code{SurrogateDiagnostics}, \code{CheapTangentDiagnostics}). With warm-started states and exact
+Newton the predictions were within the $\pm10\%$ scatter of repeated runs and the tangent initial
+guess $20\%$ slower. The model steps (\code{ModelNewtonSteps}) remain, since they make steepest
+descent and L-BFGS $12\%$ faster on $[0,15]$ (\cref{sec:fast_model}). The removed code is in commit \code{906164830} of the branch; input files that set the
+removed parameters still run (unknown entries are skipped), without the effect of these options, and
+checkpoints written before the removal cannot be read.
+
 %=================================================================================================
 \section{Conclusions and outlook}\label{sec:conclusions}
 %=================================================================================================
@@ -4122,6 +4428,19 @@ explains the pressure wave. The transfer of the native scheme is not adjoint (an
 $0.3$--$0.46$, vanishing with $h$); a mortar transfer ($L^2$ projections in both directions) makes
 the theory exact and the force transfer conservative, but overestimates the squeeze modes on coarse
 fluid meshes ($a_1=68$ against $22$) and costs $10$--$30\%$ more states there.
+\item With the geometry inside the state, the interface Jacobian contains the shape derivative of
+the fluid step and of the traction (\cref{sec:exact_newton}). Its analytic tangent and adjoint pass
+the Taylor and adjoint tests to round-off, restore the quadratic convergence of Newton's method on
+the large-amplitude steps of FSI2 and halve the Newton iterations on FSI3. Together with recycled
+inverses, warm-started states and a tolerance tied to the time error ($c=10^{-3}$, coupling error
+four to five orders of magnitude below the time error), interface Newton needs one iteration and two
+states per step and costs $0.78$ (FSI2), $0.34$ (FSI3) and $0.45$ (pressure wave) of the secant method
+at the same tolerance; on FSI3 with fluid $Q_8$ refined once it reproduces the benchmark within
+$3.6\%$ in amplitude at $0.46$ of the cost. The defaults are now this configuration. They need fluid
+solves about two orders of magnitude below the noise limit ($10^{-10}$ for the coupled solver), hold
+down to $\Delta t/4$ without an unconverged step, and in three dimensions $c=10^{-3}$ corresponds to a
+relative error of about $10^{-3}$ ($10^{-4}$: $4.5\cdot10^{-5}$ at $0.66$ of the cost of the secant
+method).
 \end{enumerate}
 Open points are the source of the energy that feeds the high-frequency mode of
 \cref{sec:instabilities}, which the dissipation of the structure integrator only suppresses, the
@@ -4129,14 +4448,15 @@ periodic regime as a test case for the initial Jacobians of
 \cref{sec:initial_jacobian}, the second Newton iteration on the limit cycle
 (\cref{sec:fast_periodic}), a mortar transfer that is as accurate as the evaluation on coarse fluid meshes (e.g.\ with
 a stabilised or coarser trace space), the stagnated steps of the secant method with the flux traction at
-polynomial degree $8$ (\cref{sec:final_comparison}), a test case on which the per-step problem is strongly nonlinear
-(implicit geometry with shape derivatives, implicit convection, larger time steps), fewer tangent solves for the derivative-based methods, the coarse space of \cref{sec:preconditioning} with many subdomains (three dimensions, parallel structure), the failure of IQN-ILS and of interface Newton with difference-quotient tangents on the pressure wave (\cref{sec:pressure_wave}), a cheaper coupled fluid solver for three-dimensional problems, a cheap
+polynomial degree $8$ (\cref{sec:final_comparison}), test cases on which the per-step problem is more
+strongly nonlinear than the large-amplitude steps of \cref{sec:exact_newton} (implicit convection,
+larger time steps), the high-frequency mode at small time steps, whose frequency scales with
+$1/\Delta t$ (\cref{sec:exact_newton}), fewer tangent solves for the derivative-based methods, the coarse space of \cref{sec:preconditioning} with many subdomains (three dimensions, parallel structure), the failure of IQN-ILS and of interface Newton with difference-quotient tangents on the pressure wave (\cref{sec:pressure_wave}), a cheaper coupled fluid solver for three-dimensional problems, a cheap
 preconditioner of the convective velocity block that would allow larger time steps
 (\cref{sec:fast_fluid}), the sensitivity
 of the secant method to the fluid tolerance on the limit cycle (\cref{sec:fast_tolerances}), the
 cost of the mesh motion and of the structure per state and the adjoint of the dual-splitting step
-(\cref{sec:fast_solvers}), the shape derivative of the fluid step for the implicit geometry
-(\cref{sec:fast_derivatives}), and three-dimensional problems, where the dense frozen-Jacobian and
+(\cref{sec:fast_solvers}), and three-dimensional problems, where the dense frozen-Jacobian and
 Sobolev constructions must be replaced by low-rank or multilevel approximations; the matrix-free
 ingredients of \cref{sec:fast} carry over unchanged.
 
@@ -4321,7 +4641,29 @@ in FSI2), \code{pr_*} (\cref{tab:pw_resolution}), \code{tq_*} (\cref{tab:pw_tole
 \code{iqr_*}, \code{iqs_*}, \code{iqd_*} (\cref{tab:pw_iqn} and diagnostics); the solver is
 \code{build/applications/fluid_structure_interaction/pressure_wave/solver}.
 
-\paragraph{Inputs.} \code{input_optimal_control.json} (native traction, \cref{alg:qn}) and
+For \cref{sec:exact_newton}: \code{optimal_control/shape_derivative.h} (class
+\code{FluidShapeDerivative}: residual and traction derivatives with respect to the grid and their
+transposes), \code{Structure::Operator::solve_linear_transpose_dirichlet_cached},
+\code{Poisson::Operator::solve_linear_transpose_dirichlet_cached} (transposed mesh motion),
+\code{OperatorBase::evaluate_add_unconstrained}; parameters \code{ShapeDerivativeTangent},
+\code{ShapeDerivativeDiagnostics}, \code{VerifyDerivativesTime}, \code{MachinePrecisionAcceptance},
+\code{MismatchReduction} and \code{FirstStateToleranceFactor} of the subsection
+\code{OptimalControl}; checkpoint and restart of the optimal-control path (\code{FSI/CheckpointWriteTime},
+\code{FSI/CheckpointRead}, \code{FSI/CheckpointFile}, class \code{BinaryCheckpoint}; same
+discretisation and number of processes, the method, the tolerances and the time step may change);
+the application parameter \code{AdaptiveTimeStepping} with \code{TimeStepSize} continues a
+checkpoint with a constant step and the coefficients of variable steps. Tests (\code{ctest}):
+\code{applications/fluid_structure_interaction/cylinder_with_flag/tests} (interface Newton, secant
+method, defaults, derivative verification) and \code{tests/restart/fluid_structure_interaction}.
+Inputs in \code{doc/fsi_optimal_control/inputs}: \code{pw_sd}, \code{pw_sdc} (3D verification),
+\code{nlt_*}, \code{nld_*} (nonlinear window, coupled and dual splitting), \code{fast_pre},
+\code{fv_*} (\cref{tab:exact_fsi2}), \code{f3_*} (\cref{tab:exact_fsi3}), \code{a1_*},
+\code{a2_*} (\cref{tab:fluid_tolerances}), \code{dflt_full} (defaults from rest), \code{d11_*}
+(\cref{tab:exact_dt}), \code{f3_q8}, \code{f3_q8_in}, \code{f3_q8_qn} (\cref{tab:fsi3_fine}),
+\code{pw_b_*} (\cref{tab:pw_defaults}), \code{rs_*} (restart); the script
+\code{fsi3_analysis.py} computes the statistics of \cref{tab:fsi3_fine}.
+
+\paragraph{Inputs.} \code{input_optimal_control.json} (native traction, default configuration) and
 \code{input_optimal_control_velocity.json} (velocity mismatch, fluid control, interface Newton
 with frozen Jacobian and derivative verification) in
 \code{applications/fluid_structure_interaction/cylinder_with_flag}.

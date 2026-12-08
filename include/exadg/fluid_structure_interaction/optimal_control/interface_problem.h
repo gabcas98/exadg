@@ -36,7 +36,6 @@
 
 // C/C++
 #include <array>
-#include <deque>
 #include <fstream>
 #include <functional>
 #include <iomanip>
@@ -53,7 +52,6 @@
 #include <exadg/grid/marked_vertices.h>
 #include <exadg/incompressible_navier_stokes/spatial_discretization/operator_coupled.h>
 #include <exadg/incompressible_navier_stokes/time_integration/time_int_bdf_coupled_solver.h>
-#include <exadg/incompressible_navier_stokes/time_integration/time_int_bdf_dual_splitting.h>
 #include <exadg/matrix_free/integrators.h>
 
 namespace ExaDG
@@ -259,11 +257,6 @@ public:
     warm_start                  = param.warm_start;
     linearized_tolerance_factor = param.linearized_tolerance_factor;
     linearized_factor_current   = linearized_tolerance_factor;
-    linearized_initial_guess    = param.linearized_initial_guess;
-    linearized_history          = param.linearized_history;
-    tangent_state_prediction    = param.tangent_state_prediction;
-    affine_state_prediction     = param.affine_state_prediction;
-    affine_max_pairs            = param.affine_prediction_max_pairs;
     warm_start_absolute_tolerance =
       param.warm_start and param.warm_start_absolute_tolerance and operator_coupled.get();
     // projection-type fluid solvers (dual splitting): warm start from the last solve with the
@@ -271,45 +264,16 @@ public:
     // steps of the difference quotients
     projection_warm_start =
       param.warm_start and param.warm_start_absolute_tolerance and not operator_coupled.get();
-    // warm start, predicted initial guess: the step has to remain a function of the boundary data
-    // only
-    fluid->time_integrator->set_penalty_velocity_from_extrapolation(
-      warm_start or tangent_state_prediction or affine_state_prediction);
+    // warm start: the step has to remain a function of the boundary data only
+    fluid->time_integrator->set_penalty_velocity_from_extrapolation(warm_start);
     time_integrator_coupled =
       std::dynamic_pointer_cast<IncNS::TimeIntBDFCoupled<dim, Number>>(fluid->time_integrator);
-    time_integrator_splitting =
-      std::dynamic_pointer_cast<IncNS::TimeIntBDFDualSplitting<dim, Number>>(
-        fluid->time_integrator);
-    // dual splitting: AffineStatePrediction predicts the initial guesses of the warm-started
-    // solves (pressure Poisson, viscous and penalty steps)
-    // (only with the warm start, whose absolute targets stop the predicted solves)
-    if(time_integrator_splitting.get())
-    {
-      splitting_state_prediction = affine_state_prediction and projection_warm_start;
-      affine_state_prediction    = false;
-    }
-    if(tangent_state_prediction or affine_state_prediction)
-      AssertThrow(time_integrator_coupled.get() and operator_coupled.get(),
-                  dealii::ExcMessage("TangentStatePrediction and AffineStatePrediction require "
-                                     "the coupled or the dual-splitting fluid solver."));
     qn_initial_relaxation         = param.qn_initial_relaxation;
     tangent_difference            = param.tangent_difference;
     native_tangent_step           = param.native_tangent_step;
     full_state_tangent_step       = param.full_state_tangent_step;
     shape_derivative_tangent      = param.shape_derivative_tangent;
     area_ratio_from_state         = param.area_ratio_from_state;
-    surrogate_diagnostics_enabled = param.surrogate_diagnostics;
-    tangent_initial_guess         = param.tangent_initial_guess;
-    tangent_guess_max_pairs       = param.tangent_initial_guess_pairs;
-    tangent_guess_accuracy        = param.tangent_initial_guess_accuracy;
-    tangent_pool.max_size         = param.fluid_krylov_recycling;
-    adjoint_pool.max_size         = param.fluid_krylov_recycling;
-    if(param.fluid_krylov_recycling > 0)
-      AssertThrow(operator_coupled.get(),
-                  dealii::ExcMessage("FluidKrylovRecycling requires the coupled fluid solver."));
-    if(tangent_initial_guess)
-      AssertThrow(operator_coupled.get(),
-                  dealii::ExcMessage("TangentInitialGuess requires the coupled fluid solver."));
     tangent_difference_tolerance_factor = param.tangent_difference_tolerance_factor;
     preconditioner                      = param.preconditioner;
     preconditioner_tolerance            = param.preconditioner_tolerance;
@@ -477,10 +441,6 @@ public:
     geometry_displacement = displacement;
     setup_trace_space(fluid_space);
     mortar_cache.clear();
-    // new geometry of the outer loop: the affine pairs belong to another fluid operator
-    clear_affine_pairs();
-    tangent_pool.fresh = false;
-    adjoint_pool.fresh = false;
   }
 
   /*
@@ -1249,551 +1209,9 @@ public:
   {
     ++coarse_steps_since_build;
     mortar_cache.clear();
-    evaluations_in_step   = 0;
-    prediction_valid      = false;
-    cold_initial_residual = 0.0;
-    clear_affine_pairs();
-    archive_fluid_pairs();
+    evaluations_in_step       = 0;
+    cold_initial_residual     = 0.0;
     projection_cold_residuals = {{0.0, 0.0, 0.0}};
-    tangent_pool.fresh        = false;
-    adjoint_pool.fresh        = false;
-  }
-
-  /*
-   * SurrogateDiagnostics: structured model of the tangent, S~ = I - F~ V, with the exact structure
-   * part V (linearized structure solve, interface velocity) and a least-squares model F~ of the
-   * fluid map w -> T (interface velocity -> native traction) from pairs of previous time steps:
-   * differences of the states of a time step (exact pairs for a frozen geometry, since the fluid
-   * step is affine in w) and the fluid parts of the tangent solves. The step d~ of S~ d = -m0 is
-   * compared with the exact tangent: kappa = ||m0 + S d~|| / ||m0||, the contraction of a Newton
-   * step with the model. Diagnostics only: the iteration of the optimizer is not changed.
-   */
-  struct FluidPairSet
-  {
-    double                  dt = 0.0;
-    std::vector<VectorType> state_w, state_T, tangent_w, tangent_T;
-  };
-
-  void
-  record_fluid_state(VectorType const & velocity, VectorType const & traction) const
-  {
-    if(not surrogate_diagnostics_enabled or not recording_fluid_pairs)
-      return;
-    if(fluid_now.state_w.empty() and fluid_now.tangent_w.empty())
-      fluid_now.dt = fluid->time_integrator->get_time_step_size();
-    VectorType w(velocity);
-    w.scale(structure_space.mask);
-    fluid_now.state_w.push_back(w);
-    fluid_now.state_T.push_back(traction);
-  }
-
-  void
-  record_fluid_tangent(VectorType const & velocity, VectorType const & traction) const
-  {
-    if(not surrogate_diagnostics_enabled or not recording_fluid_pairs)
-      return;
-    if(fluid_now.state_w.empty() and fluid_now.tangent_w.empty())
-      fluid_now.dt = fluid->time_integrator->get_time_step_size();
-    VectorType w(velocity);
-    w.scale(structure_space.mask);
-    fluid_now.tangent_w.push_back(w);
-    fluid_now.tangent_T.push_back(traction);
-  }
-
-  void
-  archive_fluid_pairs()
-  {
-    if(not surrogate_diagnostics_enabled)
-      return;
-    if(not fluid_now.state_w.empty() or not fluid_now.tangent_w.empty())
-      fluid_history.push_front(std::move(fluid_now));
-    fluid_now = FluidPairSet();
-    while(fluid_history.size() > 64)
-      fluid_history.pop_back();
-  }
-
-  /*
-   * CheapTangentDiagnostics: Newton step with a cheap tangent S_eps, whose linear fluid solve stops
-   * at the relative accuracy eps (structure part exact), compared with the accurate tangent:
-   * kappa = ||m0 + S d_eps|| / ||m0||, and the fluid Krylov iterations per cheap tangent.
-   * Diagnostics only: no pairs are recorded and the iteration is not changed.
-   */
-  void
-  apply_S_eps(VectorType & dst, VectorType const & src, double const eps, unsigned int & its) const
-  {
-    VectorType load, y;
-    structure->pde_operator->initialize_dof_vector(load);
-    structure->pde_operator->initialize_dof_vector(y);
-    apply_L_s(load, src);
-    solve_structure(y, load);
-    y *= velocity_factor();
-    dst = src;
-    if(y.l2_norm() > 0.0)
-    {
-      set_fluid_dirichlet_data(y);
-      std::shared_ptr<Container> const dg = perturbation_data();
-      BlockVectorType                  rhs_fluid, sol_fluid;
-      operator_coupled->initialize_block_vector_velocity_pressure(rhs_fluid);
-      operator_coupled->initialize_block_vector_velocity_pressure(sol_fluid);
-      native_boundary_terms(rhs_fluid, *fluid_neumann);
-      *fluid_neumann      = native_base_data;
-      double const factor = rhs_fluid.l2_norm();
-      if(factor > 0.0)
-      {
-        rhs_fluid *= 1.0 / factor;
-        operator_coupled->set_linear_solver_absolute_tolerance(eps);
-        VectorType dummy;
-        its += operator_coupled->solve_linear_problem(
-          sol_fluid,
-          rhs_fluid,
-          dummy,
-          false,
-          fluid->time_integrator->get_scaling_factor_time_derivative_term());
-        operator_coupled->set_linear_solver_absolute_tolerance(0.0);
-        sol_fluid *= factor;
-        VectorType traction;
-        initialize_vector(traction);
-        native_traction_of(traction, sol_fluid.block(0), sol_fluid.block(1), dg.get());
-        dst.add(-1.0, traction);
-      }
-    }
-    dst.scale(structure_space.mask);
-  }
-
-  void
-  cheap_tangent_diagnostics(VectorType const & m0, dealii::ConditionalOStream const & pcout)
-  {
-    double const m0_norm = std::sqrt(inner_product_mismatch(m0, m0));
-    if(m0_norm == 0.0 or not operator_coupled)
-      return;
-    pcout << "CHEAP t = " << std::scientific << std::setprecision(4)
-          << fluid->time_integrator->get_next_time() << " m0 = " << m0_norm;
-    for(double const eps : {1.e-1, 3.e-2, 1.e-2, 1.e-3})
-    {
-      unsigned int its = 0, n_apply = 0;
-      // GMRES (no preconditioner, mismatch inner product) for S_eps d = -m0
-      unsigned int const               max_it = 60;
-      std::vector<VectorType>          V(1, m0);
-      std::vector<std::vector<double>> R;
-      std::vector<double>              cs, sn, e(1, m0_norm);
-      V[0] *= -1.0 / m0_norm;
-      unsigned int k = 0;
-      for(; k < max_it; ++k)
-      {
-        VectorType w;
-        initialize_vector(w);
-        apply_S_eps(w, V[k], eps, its);
-        ++n_apply;
-        std::vector<double> h(k + 2, 0.0);
-        for(unsigned int i = 0; i <= k; ++i)
-        {
-          h[i] = inner_product_mismatch(w, V[i]);
-          w.add(-h[i], V[i]);
-        }
-        h[k + 1] = std::sqrt(std::max(0.0, inner_product_mismatch(w, w)));
-        for(unsigned int i = 0; i < k; ++i)
-        {
-          double const tmp = cs[i] * h[i] + sn[i] * h[i + 1];
-          h[i + 1]         = -sn[i] * h[i] + cs[i] * h[i + 1];
-          h[i]             = tmp;
-        }
-        double const denom = std::sqrt(h[k] * h[k] + h[k + 1] * h[k + 1]);
-        cs.push_back(denom > 0.0 ? h[k] / denom : 1.0);
-        sn.push_back(denom > 0.0 ? h[k + 1] / denom : 0.0);
-        double const h_next = h[k + 1];
-        h[k]                = denom;
-        e.push_back(-sn[k] * e[k]);
-        e[k] = cs[k] * e[k];
-        R.push_back(h);
-        bool const breakdown = h_next <= 1.e-14 * m0_norm;
-        if(not breakdown)
-        {
-          V.push_back(w);
-          V.back() *= 1.0 / h_next;
-        }
-        if(std::abs(e[k + 1]) <= 1.e-4 * m0_norm or breakdown)
-        {
-          ++k;
-          break;
-        }
-      }
-      std::vector<double> c(k, 0.0);
-      for(int i = int(k) - 1; i >= 0; --i)
-      {
-        double sum = e[i];
-        for(unsigned int j = i + 1; j < k; ++j)
-          sum -= R[j][i] * c[j];
-        c[i] = sum / R[i][i];
-      }
-      VectorType d, Sd;
-      initialize_vector(d);
-      initialize_vector(Sd);
-      for(unsigned int j = 0; j < k; ++j)
-        d.add(c[j], V[j]);
-      unsigned int its_ref = 0;
-      apply_S_eps(Sd, d, 1.e-7, its_ref);
-      Sd.add(1.0, m0);
-      double const kappa = std::sqrt(std::max(0.0, inner_product_mismatch(Sd, Sd))) / m0_norm;
-      pcout << " | eps=" << std::setprecision(1) << eps << " fK/S=" << std::setprecision(3)
-            << double(its) / n_apply << " it=" << k << " kappa=" << kappa;
-    }
-    pcout << std::defaultfloat << std::endl;
-  }
-
-  void
-  surrogate_diagnostics(VectorType const & m0, dealii::ConditionalOStream const & pcout)
-  {
-    struct Config
-    {
-      char const * name;
-      unsigned int steps;
-      bool         tangents;
-      bool         dt_scaling;
-    };
-    std::vector<Config> const configs = {{"S4", 4, false, false},
-                                         {"S8", 8, false, false},
-                                         {"S16", 16, false, false},
-                                         {"S32", 32, false, false},
-                                         {"S32dt", 32, false, true},
-                                         {"ST4", 4, true, false},
-                                         {"ST8", 8, true, false},
-                                         {"ST16", 16, true, false}};
-
-    double const dt_now  = fluid->time_integrator->get_time_step_size();
-    double const m0_norm = std::sqrt(inner_product_mismatch(m0, m0));
-    if(m0_norm == 0.0)
-      return;
-    recording_fluid_pairs = false;
-    pcout << "SURR t = " << std::scientific << std::setprecision(4)
-          << fluid->time_integrator->get_next_time() << " m0 = " << m0_norm;
-
-    for(auto const & config : configs)
-    {
-      // orthonormal (l2) basis Q of the fluid data with the corresponding tractions TQ
-      std::vector<VectorType> Q, TQ;
-      auto const add_pair = [&](VectorType const & w, VectorType const & T, double const scale) {
-        if(Q.size() >= 200)
-          return;
-        VectorType q(w), t(T);
-        t *= scale;
-        double const original = q.l2_norm();
-        if(original == 0.0)
-          return;
-        for(unsigned int pass = 0; pass < 2; ++pass)
-          for(unsigned int i = 0; i < Q.size(); ++i)
-          {
-            double const r = Q[i] * q;
-            q.add(-r, Q[i]);
-            t.add(-r, TQ[i]);
-          }
-        double const q_norm = q.l2_norm();
-        if(q_norm <= 1.e-3 * original)
-          return;
-        q *= 1.0 / q_norm;
-        t *= 1.0 / q_norm;
-        Q.push_back(q);
-        TQ.push_back(t);
-      };
-      unsigned int n_steps = 0;
-      for(auto const & set : fluid_history)
-      {
-        if(n_steps++ >= config.steps)
-          break;
-        double const scale = config.dt_scaling ? set.dt / dt_now : 1.0;
-        for(unsigned int k = 1; k < set.state_w.size(); ++k)
-        {
-          VectorType dw(set.state_w[k]), dT(set.state_T[k]);
-          dw.add(-1.0, set.state_w[0]);
-          dT.add(-1.0, set.state_T[0]);
-          add_pair(dw, dT, scale);
-        }
-        if(config.tangents)
-          for(unsigned int j = 0; j < set.tangent_w.size(); ++j)
-            add_pair(set.tangent_w[j], set.tangent_T[j], scale);
-      }
-
-      // S~ x = x - F~ V x
-      auto const apply_model = [&](VectorType & dst, VectorType const & src) {
-        VectorType load, y;
-        structure->pde_operator->initialize_dof_vector(load);
-        structure->pde_operator->initialize_dof_vector(y);
-        apply_L_s(load, src);
-        solve_structure(y, load);
-        y *= velocity_factor();
-        y.scale(structure_space.mask);
-        dst = src;
-        for(unsigned int i = 0; i < Q.size(); ++i)
-          dst.add(-(Q[i] * y), TQ[i]);
-        dst.scale(structure_space.mask);
-      };
-
-      // GMRES (no preconditioner, mismatch inner product) for S~ d = -m0
-      unsigned int const               max_it = 60;
-      std::vector<VectorType>          V(1, m0);
-      std::vector<std::vector<double>> R;
-      std::vector<double>              cs, sn, e(1, m0_norm);
-      V[0] *= -1.0 / m0_norm;
-      unsigned int k = 0;
-      for(; k < max_it; ++k)
-      {
-        VectorType w;
-        initialize_vector(w);
-        apply_model(w, V[k]);
-        std::vector<double> h(k + 2, 0.0);
-        for(unsigned int i = 0; i <= k; ++i)
-        {
-          h[i] = inner_product_mismatch(w, V[i]);
-          w.add(-h[i], V[i]);
-        }
-        h[k + 1] = std::sqrt(std::max(0.0, inner_product_mismatch(w, w)));
-        for(unsigned int i = 0; i < k; ++i)
-        {
-          double const tmp = cs[i] * h[i] + sn[i] * h[i + 1];
-          h[i + 1]         = -sn[i] * h[i] + cs[i] * h[i + 1];
-          h[i]             = tmp;
-        }
-        double const denom = std::sqrt(h[k] * h[k] + h[k + 1] * h[k + 1]);
-        cs.push_back(denom > 0.0 ? h[k] / denom : 1.0);
-        sn.push_back(denom > 0.0 ? h[k + 1] / denom : 0.0);
-        double const h_next = h[k + 1];
-        h[k]                = denom;
-        e.push_back(-sn[k] * e[k]);
-        e[k] = cs[k] * e[k];
-        R.push_back(h);
-        bool const breakdown = h_next <= 1.e-14 * m0_norm;
-        if(not breakdown)
-        {
-          V.push_back(w);
-          V.back() *= 1.0 / h_next;
-        }
-        if(std::abs(e[k + 1]) <= 1.e-4 * m0_norm or breakdown)
-        {
-          ++k;
-          break;
-        }
-      }
-      std::vector<double> coefficients(k, 0.0);
-      for(int i = int(k) - 1; i >= 0; --i)
-      {
-        double sum = e[i];
-        for(unsigned int j = i + 1; j < k; ++j)
-          sum -= R[j][i] * coefficients[j];
-        coefficients[i] = sum / R[i][i];
-      }
-      VectorType d, Sd;
-      initialize_vector(d);
-      initialize_vector(Sd);
-      for(unsigned int j = 0; j < k; ++j)
-        d.add(coefficients[j], V[j]);
-
-      // exact linear model
-      apply_S(Sd, d);
-      Sd.add(1.0, m0);
-      double const kappa = std::sqrt(std::max(0.0, inner_product_mismatch(Sd, Sd))) / m0_norm;
-      pcout << " | " << config.name << " r=" << Q.size() << " it=" << k
-            << " kappa=" << std::setprecision(3) << kappa;
-    }
-    pcout << std::defaultfloat << std::endl;
-    recording_fluid_pairs = true;
-  }
-
-  /*
-   * AffineStatePrediction with the dual-splitting solver: the step is affine in w (explicit
-   * geometry, penalty parameters from the extrapolated velocity), and so are the solutions of its
-   * pressure Poisson, viscous and penalty steps. The states of the time step give pairs (w_i, X_i),
-   * the forward differences of the tangents pairs (dw_j, dX_j), X = the three solutions; the
-   * initial guesses of a new state are predicted by least squares in w (as for the coupled solver).
-   */
-  using SplittingVectors = std::array<VectorType, 3>;
-
-  SplittingVectors
-  splitting_vectors() const
-  {
-    SplittingVectors x;
-    for(unsigned int i = 0; i < 3; ++i)
-      x[i] = time_integrator_splitting->get_warm_start_vector(i);
-    return x;
-  }
-
-  // returns the relative remainder of w outside the span of the pairs
-  double
-  predict_splitting_state(SplittingVectors & x, VectorType const & w) const
-  {
-    unsigned int const k = splitting_state_w.size() - 1;
-    x                    = splitting_state_x[k];
-
-    VectorType r(w);
-    r.add(-1.0, splitting_state_w[k]);
-    double const r_norm = r.l2_norm();
-    if(r_norm == 0.0)
-      return 0.0;
-
-    // directions in w with their solution increments: other states of the step relative to the
-    // base k, then the tangent pairs (newest first)
-    std::vector<VectorType>       E;
-    std::vector<SplittingVectors> D;
-    for(unsigned int i = k; i-- > 0;)
-    {
-      E.emplace_back(splitting_state_w[i]);
-      E.back().add(-1.0, splitting_state_w[k]);
-      SplittingVectors dx = splitting_state_x[i];
-      for(unsigned int c = 0; c < 3; ++c)
-        dx[c].add(-1.0, splitting_state_x[k][c]);
-      D.push_back(std::move(dx));
-    }
-    for(unsigned int j = splitting_tangent_w.size(); j-- > 0;)
-    {
-      E.emplace_back(splitting_tangent_w[j]);
-      D.push_back(splitting_tangent_x[j]);
-    }
-
-    // modified Gram-Schmidt (twice) with Q_l = sum_i T[l][i] E_i
-    unsigned int const               n = E.size();
-    std::vector<VectorType>          Q;
-    std::vector<std::vector<double>> T;
-    for(unsigned int l = 0; l < n; ++l)
-    {
-      double const e_norm = E[l].l2_norm();
-      if(e_norm == 0.0)
-        continue;
-      VectorType          v(E[l]);
-      std::vector<double> c(n, 0.0);
-      c[l] = 1.0;
-      for(unsigned int pass = 0; pass < 2; ++pass)
-        for(unsigned int i = 0; i < Q.size(); ++i)
-        {
-          double const a = Q[i] * v;
-          v.add(-a, Q[i]);
-          for(unsigned int j = 0; j < n; ++j)
-            c[j] -= a * T[i][j];
-        }
-      double const v_norm = v.l2_norm();
-      if(v_norm <= 1.e-10 * e_norm)
-        continue;
-      v *= 1.0 / v_norm;
-      for(double & cj : c)
-        cj /= v_norm;
-      Q.push_back(v);
-      T.push_back(c);
-    }
-
-    std::vector<double> coefficients(n, 0.0);
-    VectorType          remainder(r);
-    for(unsigned int l = 0; l < Q.size(); ++l)
-    {
-      double const a = Q[l] * r;
-      remainder.add(-a, Q[l]);
-      for(unsigned int j = 0; j < n; ++j)
-        coefficients[j] += a * T[l][j];
-    }
-    for(unsigned int j = 0; j < n; ++j)
-      if(coefficients[j] != 0.0)
-        for(unsigned int c = 0; c < 3; ++c)
-          x[c].add(coefficients[j], D[j][c]);
-
-    return remainder.l2_norm() / r_norm;
-  }
-
-  /*
-   * AffineStatePrediction: for a frozen geometry the fluid step is affine in its Dirichlet data
-   * w (the structure velocity on the interface). Every state solve of the time step yields a pair
-   * (w_i, u_i), every tangent solve a pair (dw_j, du_j) with u(w + dw_j) = u(w) + du_j. The state
-   * of a new w is predicted by least squares in the span of these pairs.
-   */
-  void
-  clear_affine_pairs()
-  {
-    splitting_state_w.clear();
-    splitting_state_x.clear();
-    splitting_tangent_w.clear();
-    splitting_tangent_x.clear();
-    affine_state_w.clear();
-    affine_state_u.clear();
-    affine_tangent_w.clear();
-    affine_tangent_u.clear();
-  }
-
-  void
-  predict_affine_state(BlockVectorType & u0, VectorType const & w) const
-  {
-    unsigned int const k = affine_state_w.size() - 1;
-    u0                   = affine_state_u[k];
-
-    VectorType r(w);
-    r.add(-1.0, affine_state_w[k]);
-    double const r_norm = r.l2_norm();
-    if(r_norm == 0.0)
-      return;
-
-    // directions: the other states relative to the base k (accurate), then the tangent pairs,
-    // newest first
-    std::vector<VectorType> E;
-    std::vector<int>        source; // >= 0: state index, < 0: -(tangent index) - 1
-    for(unsigned int i = k; i-- > 0;)
-    {
-      E.emplace_back(affine_state_w[i]);
-      E.back().add(-1.0, affine_state_w[k]);
-      source.push_back(int(i));
-    }
-    for(unsigned int j = affine_tangent_w.size(); j-- > 0;)
-    {
-      E.emplace_back(affine_tangent_w[j]);
-      source.push_back(-int(j) - 1);
-    }
-
-    // modified Gram-Schmidt (twice) with the transformation Q = E T
-    unsigned int const               n = E.size();
-    std::vector<VectorType>          Q;
-    std::vector<std::vector<double>> T;
-    for(unsigned int l = 0; l < n; ++l)
-    {
-      double const e_norm = E[l].l2_norm();
-      if(e_norm == 0.0)
-        continue;
-      VectorType          v(E[l]);
-      std::vector<double> c(n, 0.0);
-      c[l] = 1.0;
-      for(unsigned int pass = 0; pass < 2; ++pass)
-        for(unsigned int i = 0; i < Q.size(); ++i)
-        {
-          double const h = Q[i] * v;
-          v.add(-h, Q[i]);
-          for(unsigned int m = 0; m < n; ++m)
-            c[m] -= h * T[i][m];
-        }
-      double const rho = v.l2_norm();
-      if(rho <= 1.e-6 * e_norm)
-        continue;
-      v /= rho;
-      for(double & cm : c)
-        cm /= rho;
-      Q.push_back(std::move(v));
-      T.push_back(std::move(c));
-    }
-
-    std::vector<double> a(n, 0.0);
-    VectorType          remainder(r);
-    for(unsigned int i = 0; i < Q.size(); ++i)
-    {
-      double const h = Q[i] * r;
-      remainder.add(-h, Q[i]);
-      for(unsigned int m = 0; m < n; ++m)
-        a[m] += h * T[i][m];
-    }
-    affine_remainder_sum += remainder.l2_norm() / r_norm;
-
-    for(unsigned int l = 0; l < n; ++l)
-    {
-      if(a[l] == 0.0)
-        continue;
-      if(source[l] >= 0)
-      {
-        u0.add(a[l], affine_state_u[source[l]]);
-        u0.add(-a[l], affine_state_u[k]);
-      }
-      else
-        u0.add(a[l], affine_tangent_u[-source[l] - 1]);
-    }
   }
 
   // accumulated Krylov iterations of the fluid (state solves of the coupled solver and linear
@@ -1805,51 +1223,6 @@ public:
     if(time_integrator_coupled)
       n += time_integrator_coupled->get_linear_iterations_accumulated();
     return n;
-  }
-
-  /*
-   * TangentStatePrediction: record the fluid responses du_j of the tangent applications of a
-   * Krylov solve, then set the prediction u(g + a d) ~ u(g) + a sum_j c_j du_j for d = sum_j c_j
-   * z_j (the coefficients refer to the recorded applications in their order).
-   */
-  bool
-  uses_state_prediction() const
-  {
-    return tangent_state_prediction;
-  }
-
-  void
-  begin_tangent_record() const
-  {
-    tangent_record.clear();
-    recording_tangents = tangent_state_prediction;
-  }
-
-  void
-  set_state_prediction(VectorType const &          g,
-                       VectorType const &          d,
-                       std::vector<double> const & coefficients)
-  {
-    recording_tangents = false;
-    prediction_valid   = false;
-    if(tangent_state_prediction and coefficients.size() == tangent_record.size() and
-       not coefficients.empty() and last_evaluated_control.size() == g.size())
-    {
-      // the fluid state has to be the one of g
-      VectorType diff(g);
-      diff.add(-1.0, last_evaluated_control);
-      if(diff.l2_norm() <= 1.e-14 * std::max<double>(1.0, g.l2_norm()))
-      {
-        prediction_u = time_integrator_coupled->get_solution_np();
-        prediction_du.reinit(prediction_u);
-        for(unsigned int j = 0; j < coefficients.size(); ++j)
-          if(tangent_record[j].n_blocks() > 0)
-            prediction_du.add(coefficients[j], tangent_record[j]);
-        prediction_g     = g;
-        prediction_d     = d;
-        prediction_valid = true;
-      }
-    }
   }
 
   void
@@ -2403,8 +1776,6 @@ private:
     AssertThrow(mesh_update, dealii::ExcMessage("No mesh update function set."));
     VectorType const & d = structure->time_integrator->get_displacement_np();
     mesh_update(d);
-    // the affine pairs of the time step are kept: the geometry changes only by the small
-    // displacement differences of the iterates, and the prediction is an initial guess
     // The area ratio of the structure load is taken from the displacement of the state unless it
     // is frozen at the geometry of the time step (AreaRatioFromState = false): the load j(d) g of
     // the next evaluation would otherwise depend on the previous evaluation.
@@ -2412,8 +1783,6 @@ private:
       geometry_displacement = d;
     setup_trace_space(fluid_space);
     mortar_cache.clear();
-    tangent_pool.fresh = false;
-    adjoint_pool.fresh = false;
   }
 
   /*
@@ -2746,57 +2115,9 @@ private:
     linearization.add(ti.get_alpha_f(), ti.get_displacement_n());
     native_velocity = ti.get_velocity_np();
 
-    VectorType w;
-    if(affine_state_prediction)
-    {
-      w = native_velocity;
-      w.scale(structure_space.mask);
-    }
-
-    // predicted initial guess of the fluid state (TangentStatePrediction), g = g_k + a d
-    bool use_prediction = false;
-    if(affine_state_prediction)
-    {
-      if(not affine_state_w.empty() and cold_initial_residual > 0.0)
-      {
-        BlockVectorType u0;
-        predict_affine_state(u0, w);
-        time_integrator_coupled->set_solution_np(u0);
-        operator_coupled->set_linear_solver_absolute_tolerance(
-          fluid->pde_operator->get_parameters().solver_data_coupled.rel_tol *
-          cold_initial_residual);
-        use_prediction = true;
-        ++predicted_states;
-      }
-    }
-    else if(prediction_valid and evaluations_in_step > 1 and cold_initial_residual > 0.0)
-    {
-      double const dd = prediction_d.norm_sqr();
-      if(dd > 0.0)
-      {
-        VectorType diff(g);
-        diff.add(-1.0, prediction_g);
-        double const alpha = (diff * prediction_d) / dd;
-        diff.add(-alpha, prediction_d);
-        if(diff.l2_norm() <= 1.e-12 * std::max<double>(1.0, g.l2_norm()))
-        {
-          BlockVectorType u0(prediction_u);
-          u0.add(alpha, prediction_du);
-          time_integrator_coupled->set_solution_np(u0);
-          double const rel_nominal =
-            fluid->pde_operator->get_parameters().solver_data_coupled.rel_tol;
-          operator_coupled->set_linear_solver_absolute_tolerance(rel_nominal *
-                                                                 cold_initial_residual);
-          use_prediction = true;
-          ++predicted_states;
-        }
-      }
-    }
-
     bool const absolute_target =
-      use_prediction or
-      (warm_start_absolute_tolerance and not extrapolate and cold_initial_residual > 0.0);
-    if(absolute_target and not use_prediction)
+      warm_start_absolute_tolerance and not extrapolate and cold_initial_residual > 0.0;
+    if(absolute_target)
       operator_coupled->set_linear_solver_absolute_tolerance(
         fluid->pde_operator->get_parameters().solver_data_coupled.rel_tol * cold_initial_residual);
 
@@ -2805,28 +2126,12 @@ private:
     if(projection_target)
       set_projection_absolute_tolerances(1.0);
 
-    VectorType w_splitting;
-    if(splitting_state_prediction)
-    {
-      w_splitting = native_velocity;
-      w_splitting.scale(structure_space.mask);
-      if(projection_target and not splitting_state_w.empty())
-      {
-        SplittingVectors x;
-        affine_remainder_sum += predict_splitting_state(x, w_splitting);
-        for(unsigned int i = 0; i < 3; ++i)
-          time_integrator_splitting->get_warm_start_vector(i) = x[i];
-        ++predicted_states;
-      }
-    }
-
     VectorType traction;
     initialize_vector(traction);
     fluid->pde_operator->set_solver_tolerance_factor(state_tolerance_factor);
-    native_fluid_response(traction, native_velocity, use_prediction ? false : extrapolate);
+    native_fluid_response(traction, native_velocity, extrapolate);
     fluid->pde_operator->set_solver_tolerance_factor(1.0);
     native_traction = traction;
-    record_fluid_state(native_velocity, traction);
 
     if(projection_target)
       fluid->pde_operator->set_solver_absolute_tolerances({{0.0, 0.0, 0.0}});
@@ -2837,23 +2142,6 @@ private:
       operator_coupled->set_linear_solver_absolute_tolerance(0.0);
     else if(extrapolate and operator_coupled and evaluations_in_step == 1)
       cold_initial_residual = operator_coupled->get_linear_solver_initial_residual();
-    if(tangent_state_prediction)
-      last_evaluated_control = g;
-    if(affine_state_prediction)
-    {
-      affine_state_w.push_back(w);
-      affine_state_u.push_back(time_integrator_coupled->get_solution_np());
-    }
-    if(splitting_state_prediction)
-    {
-      splitting_state_w.push_back(w_splitting);
-      splitting_state_x.push_back(splitting_vectors());
-      if(splitting_state_w.size() > affine_max_pairs)
-      {
-        splitting_state_w.erase(splitting_state_w.begin());
-        splitting_state_x.erase(splitting_state_x.begin());
-      }
-    }
 
     // data of the linearisation of the fluid boundary terms: Dirichlet data of the state and the
     // extrapolated velocity of the explicit convective term
@@ -3122,8 +2410,6 @@ private:
       self.geometry_displacement = displacement;
     setup_trace_space(self.fluid_space);
     mortar_cache.clear();
-    tangent_pool.fresh = false;
-    adjoint_pool.fresh = false;
   }
 
   /*
@@ -3149,8 +2435,6 @@ private:
     y *= velocity_factor();
     time_tangent_structure += timer_part.wall_time();
     timer_part.restart();
-
-    BlockVectorType response; // fluid response (recorded for TangentStatePrediction)
 
     dst                 = src;
     double const y_norm = y.l2_norm();
@@ -3205,35 +2489,9 @@ private:
       }
       time_tangent_parts[1] += timer_sub.wall_time();
       timer_sub.restart();
-      VectorType w_tangent(y);
-      w_tangent.scale(structure_space.mask);
-      if(tangent_pool.max_size > 0)
-        solve_fluid_recycled(sol_fluid, rhs_fluid, tangent_pool);
-      else if(tangent_initial_guess and predict_tangent_response(sol_fluid, w_tangent))
-        solve_fluid_from_guess(sol_fluid, rhs_fluid);
-      else
-        solve_fluid(sol_fluid, rhs_fluid);
-      if(tangent_initial_guess)
-      {
-        tangent_guess_pairs.emplace_front(w_tangent, sol_fluid);
-        while(tangent_guess_pairs.size() > tangent_guess_max_pairs)
-          tangent_guess_pairs.pop_back();
-      }
+      solve_fluid(sol_fluid, rhs_fluid);
       time_tangent_parts[2] += timer_sub.wall_time();
       timer_sub.restart();
-      if(recording_tangents)
-        response = sol_fluid;
-      if(affine_state_prediction)
-      {
-        affine_tangent_w.push_back(y);
-        affine_tangent_w.back().scale(structure_space.mask);
-        affine_tangent_u.push_back(sol_fluid);
-        if(affine_tangent_w.size() > affine_max_pairs)
-        {
-          affine_tangent_w.erase(affine_tangent_w.begin());
-          affine_tangent_u.erase(affine_tangent_u.begin());
-        }
-      }
 
       VectorType traction;
       initialize_vector(traction);
@@ -3241,7 +2499,6 @@ private:
       if(shape_tangent())
         traction += traction_shape;
       time_tangent_parts[3] += timer_sub.wall_time();
-      record_fluid_tangent(y, traction);
       dst.add(-1.0, traction);
     }
     else if(y_norm > 0.0)
@@ -3263,24 +2520,6 @@ private:
       native_fluid_response(t_plus, v_plus, not projection_target);
       if(projection_target)
         fluid->pde_operator->set_solver_absolute_tolerances({{0.0, 0.0, 0.0}});
-      if(splitting_state_prediction and not splitting_state_x.empty())
-      {
-        // pair (dw, dX) per unit of the perturbation eps y of the latest state
-        SplittingVectors dx = splitting_vectors();
-        for(unsigned int c = 0; c < 3; ++c)
-        {
-          dx[c].add(-1.0, splitting_state_x.back()[c]);
-          dx[c] *= 1.0 / eps;
-        }
-        splitting_tangent_w.push_back(y);
-        splitting_tangent_w.back().scale(structure_space.mask);
-        splitting_tangent_x.push_back(std::move(dx));
-        if(splitting_tangent_w.size() > affine_max_pairs)
-        {
-          splitting_tangent_w.erase(splitting_tangent_w.begin());
-          splitting_tangent_x.erase(splitting_tangent_x.begin());
-        }
-      }
       if(tangent_difference == TangentDifference::Central)
       {
         VectorType v_minus(native_velocity), t_minus;
@@ -3296,20 +2535,11 @@ private:
         t_plus.add(-1.0, native_traction);
         dst.add(-1.0 / eps, t_plus);
         native_fluid_solves += 1;
-        if(surrogate_diagnostics_enabled)
-        {
-          VectorType dT(t_plus);
-          dT *= 1.0 / eps;
-          record_fluid_tangent(y, dT);
-        }
       }
       fluid->pde_operator->set_solver_tolerance_factor(1.0);
     }
     time_tangent_fluid += timer_part.wall_time();
     dst.scale(structure_space.mask);
-
-    if(recording_tangents)
-      tangent_record.push_back(std::move(response));
     time_tangent_total += timer_total.wall_time();
   }
 
@@ -3340,10 +2570,7 @@ private:
     stress_interpolation_transpose(rhs_fluid, stress_dual, g_dual.get());
 
     // A is symmetric
-    if(adjoint_pool.max_size > 0)
-      solve_fluid_recycled(z, rhs_fluid, adjoint_pool);
-    else
-      solve_fluid(z, rhs_fluid);
+    solve_fluid(z, rhs_fluid);
 
     // D^T z at the fluid quadrature points (plus the direct dependence of the flux traction on the
     // Dirichlet data), then E_f^T
@@ -4182,181 +3409,6 @@ private:
    * ---------------------------------------------------------------------------------------------
    */
 
-  /*
-   * TangentInitialGuess: initial guess of the fluid tangent solve A du = D(w) from the tangent
-   * responses (w_j, du_j) of this and previous time steps (least squares in the interface data;
-   * for a frozen geometry A changes only slowly from step to step). Returns false without pairs.
-   */
-  bool
-  predict_tangent_response(BlockVectorType & x0, VectorType const & w) const
-  {
-    unsigned int const n      = tangent_guess_pairs.size();
-    double const       w_norm = w.l2_norm();
-    if(n == 0 or w_norm == 0.0)
-      return false;
-
-    // modified Gram-Schmidt (twice) on the data w_j with the transformation Q = W T
-    std::vector<VectorType>          Q;
-    std::vector<std::vector<double>> T;
-    for(unsigned int l = 0; l < n; ++l)
-    {
-      VectorType const & e      = tangent_guess_pairs[l].first;
-      double const       e_norm = e.l2_norm();
-      if(e_norm == 0.0)
-        continue;
-      VectorType          v(e);
-      std::vector<double> c(n, 0.0);
-      c[l] = 1.0;
-      for(unsigned int pass = 0; pass < 2; ++pass)
-        for(unsigned int i = 0; i < Q.size(); ++i)
-        {
-          double const h = Q[i] * v;
-          v.add(-h, Q[i]);
-          for(unsigned int m = 0; m < n; ++m)
-            c[m] -= h * T[i][m];
-        }
-      double const rho = v.l2_norm();
-      if(rho <= 1.e-6 * e_norm)
-        continue;
-      v /= rho;
-      for(double & cm : c)
-        cm /= rho;
-      Q.push_back(std::move(v));
-      T.push_back(std::move(c));
-    }
-    if(Q.empty())
-      return false;
-
-    std::vector<double> a(n, 0.0);
-    VectorType          remainder(w);
-    for(unsigned int i = 0; i < Q.size(); ++i)
-    {
-      double const h = Q[i] * w;
-      remainder.add(-h, Q[i]);
-      for(unsigned int m = 0; m < n; ++m)
-        a[m] += h * T[i][m];
-    }
-    tangent_remainder_sum += remainder.l2_norm() / w_norm;
-    ++tangent_predictions;
-
-    x0 = 0.0;
-    for(unsigned int l = 0; l < n; ++l)
-      if(a[l] != 0.0)
-        x0.add(a[l], tangent_guess_pairs[l].second);
-    return true;
-  }
-
-  /*
-   * FluidKrylovRecycling: projection of the right-hand side onto the images A X of previous
-   * solutions X (Fischer's projection, minimal residual in the span), with the matrix A of the
-   * current time step: the images are recomputed (one application of A per kept solution) when A
-   * has changed, i.e. at the beginning of a time step or with a new geometry. A solved system adds
-   * the pair (x, b), A x ~ b, at no cost. The solve continues from the projection to the absolute
-   * target of solve_fluid().
-   */
-  struct ProjectionPool
-  {
-    unsigned int                 max_size = 0;
-    bool                         fresh    = false;
-    std::deque<BlockVectorType>  X;    // stored solutions, newest first
-    std::vector<BlockVectorType> Q, W; // l2-orthonormal images A X R^{-1} and X R^{-1}
-  };
-
-  // append the pair (x, b = A x) to the orthonormal basis (modified Gram-Schmidt, twice)
-  void
-  pool_append(ProjectionPool & pool, BlockVectorType const & x, BlockVectorType const & b) const
-  {
-    BlockVectorType q(b), w(x);
-    double const    original = q.l2_norm();
-    if(original == 0.0)
-      return;
-    for(unsigned int pass = 0; pass < 2; ++pass)
-      for(unsigned int i = 0; i < pool.Q.size(); ++i)
-      {
-        double const h = pool.Q[i] * q;
-        q.add(-h, pool.Q[i]);
-        w.add(-h, pool.W[i]);
-      }
-    double const q_norm = q.l2_norm();
-    if(q_norm <= 1.e-8 * original)
-      return;
-    q *= 1.0 / q_norm;
-    w *= 1.0 / q_norm;
-    pool.Q.push_back(std::move(q));
-    pool.W.push_back(std::move(w));
-  }
-
-  void
-  pool_refresh(ProjectionPool & pool) const
-  {
-    dealii::Timer timer;
-    pool.Q.clear();
-    pool.W.clear();
-    BlockVectorType Ax;
-    operator_coupled->initialize_block_vector_velocity_pressure(Ax);
-    for(auto const & x : pool.X)
-    {
-      operator_coupled->apply_linearized_problem(Ax, x);
-      ++pool_matvecs;
-      pool_append(pool, x, Ax);
-    }
-    pool.fresh = true;
-    time_pool_refresh += timer.wall_time();
-  }
-
-  void
-  solve_fluid_recycled(BlockVectorType &       dst,
-                       BlockVectorType const & rhs,
-                       ProjectionPool &        pool) const
-  {
-    if(not pool.fresh)
-      pool_refresh(pool);
-
-    dst = 0.0;
-    for(unsigned int i = 0; i < pool.Q.size(); ++i)
-      dst.add(pool.Q[i] * rhs, pool.W[i]);
-    ++pool_projections;
-
-    solve_fluid_from_guess(dst, rhs);
-
-    pool_append(pool, dst, rhs);
-    pool.X.push_front(dst);
-    while(pool.X.size() > pool.max_size)
-      pool.X.pop_back();
-  }
-
-  // linear fluid solve A dst = rhs from the initial guess in dst, to the same accuracy as
-  // solve_fluid() (absolute target relative to ||rhs||)
-  void
-  solve_fluid_from_guess(BlockVectorType & dst, BlockVectorType const & rhs) const
-  {
-    double const factor = rhs.l2_norm();
-    if(factor == 0.0)
-    {
-      dst = 0.0;
-      return;
-    }
-    BlockVectorType rhs_scaled(rhs);
-    rhs_scaled *= 1.0 / factor;
-    dst *= 1.0 / factor;
-
-    double const rel_nominal = fluid->pde_operator->get_parameters().solver_data_coupled.rel_tol;
-    double const target =
-      tangent_guess_accuracy *
-      std::max(rel_nominal, std::min(1.e-2, rel_nominal * linearized_factor_current));
-    operator_coupled->set_linear_solver_absolute_tolerance(target);
-    ++linearized_solves;
-    VectorType dummy_transport_velocity;
-    linearized_krylov_iterations += operator_coupled->solve_linear_problem(
-      dst,
-      rhs_scaled,
-      dummy_transport_velocity,
-      false /* update_preconditioner */,
-      fluid->time_integrator->get_scaling_factor_time_derivative_term());
-    operator_coupled->set_linear_solver_absolute_tolerance(0.0);
-    dst *= factor;
-  }
-
   // linear fluid solve with the system matrix of the last time step: A dst = rhs
   void
   solve_fluid(BlockVectorType & dst, BlockVectorType const & rhs) const
@@ -4370,90 +3422,15 @@ private:
     rhs_scaled *= 1.0 / factor;
 
     VectorType dummy_transport_velocity;
-
-    if(not linearized_initial_guess)
-    {
-      fluid->pde_operator->set_solver_tolerance_factor(linearized_factor_current);
-      ++linearized_solves;
-      linearized_krylov_iterations += operator_coupled->solve_linear_problem(
-        dst,
-        rhs_scaled,
-        dummy_transport_velocity,
-        false /* update_preconditioner */,
-        fluid->time_integrator->get_scaling_factor_time_derivative_term());
-      fluid->pde_operator->set_solver_tolerance_factor(1.0);
-      dst *= factor;
-      return;
-    }
-
-    /*
-     * Projected initial guess: x0 = sum_i (b_i, b) x_i with the l2-orthonormal previous
-     * right-hand sides b_i and the corresponding solutions x_i (A x_i ~ b_i, the matrix is the same
-     * for S and S^* and changes only slightly within and across time steps), true residual
-     * r0 = b - A x0, and a correction solve whose tolerance refers to ||b|| = 1.
-     */
-    double const rel_nominal = fluid->pde_operator->get_parameters().solver_data_coupled.rel_tol;
-    double const target      = std::min(1.e-2, rel_nominal * linearized_factor_current);
-
-    BlockVectorType x0, residual, tmp;
-    operator_coupled->initialize_block_vector_velocity_pressure(x0);
-    operator_coupled->initialize_block_vector_velocity_pressure(tmp);
-    std::vector<double> coefficients(fluid_history_b.size());
-    for(unsigned int i = 0; i < fluid_history_b.size(); ++i)
-    {
-      coefficients[i] = fluid_history_b[i] * rhs_scaled;
-      x0.add(coefficients[i], fluid_history_x[i]);
-    }
-    residual = rhs_scaled;
-    if(not fluid_history_b.empty())
-    {
-      operator_coupled->apply_linearized_problem(tmp, x0);
-      residual.add(-1.0, tmp);
-    }
-    double const r0 = residual.l2_norm();
+    fluid->pde_operator->set_solver_tolerance_factor(linearized_factor_current);
     ++linearized_solves;
-
-    BlockVectorType x(x0);
-    if(r0 > target)
-    {
-      fluid->pde_operator->set_solver_tolerance_factor(std::max(1.0, target / r0 / rel_nominal));
-      tmp = 0.0;
-      linearized_krylov_iterations += operator_coupled->solve_linear_problem(
-        tmp,
-        residual,
-        dummy_transport_velocity,
-        false /* update_preconditioner */,
-        fluid->time_integrator->get_scaling_factor_time_derivative_term());
-      fluid->pde_operator->set_solver_tolerance_factor(1.0);
-      x.add(1.0, tmp);
-    }
-    else
-      ++linearized_solves_skipped;
-
-    // store the pair, orthonormalized against the previous right-hand sides
-    {
-      BlockVectorType b_new(rhs_scaled), x_new(x);
-      for(unsigned int i = 0; i < fluid_history_b.size(); ++i)
-      {
-        b_new.add(-coefficients[i], fluid_history_b[i]);
-        x_new.add(-coefficients[i], fluid_history_x[i]);
-      }
-      double const b_norm = b_new.l2_norm();
-      if(b_norm > 1.e-8)
-      {
-        b_new *= 1.0 / b_norm;
-        x_new *= 1.0 / b_norm;
-        fluid_history_b.push_back(b_new);
-        fluid_history_x.push_back(x_new);
-        if(fluid_history_b.size() > linearized_history)
-        {
-          fluid_history_b.erase(fluid_history_b.begin());
-          fluid_history_x.erase(fluid_history_x.begin());
-        }
-      }
-    }
-
-    dst = x;
+    linearized_krylov_iterations += operator_coupled->solve_linear_problem(
+      dst,
+      rhs_scaled,
+      dummy_transport_velocity,
+      false /* update_preconditioner */,
+      fluid->time_integrator->get_scaling_factor_time_derivative_term());
+    fluid->pde_operator->set_solver_tolerance_factor(1.0);
     dst *= factor;
   }
 
@@ -4626,7 +3603,6 @@ private:
     coarse_E.compute_lu_factorization();
     coarse_needs_refresh  = false;
     jacobian_needs_update = false;
-    jacobian_time_step    = fluid->time_integrator->get_time_step_size();
     ++preconditioner_assemblies;
   }
 
@@ -4708,7 +3684,6 @@ private:
     preconditioner_setup_solves += n;
     ++preconditioner_assemblies;
     jacobian_needs_update = false;
-    jacobian_time_step    = fluid->time_integrator->get_time_step_size();
     ++jacobian_assemblies;
   }
 
@@ -4930,15 +3905,6 @@ private:
   std::shared_ptr<FluidShapeDerivative<dim, Number>>         shape_derivative;
   mutable unsigned long long                                 full_state_tangents           = 0;
   bool                                                       area_ratio_from_state         = true;
-  bool                                                       surrogate_diagnostics_enabled = false;
-  mutable bool                                               recording_fluid_pairs         = true;
-  mutable FluidPairSet                                       fluid_now;
-  bool                                                       tangent_initial_guess   = false;
-  unsigned int                                               tangent_guess_max_pairs = 48;
-  double                                                     tangent_guess_accuracy  = 1.0;
-  mutable ProjectionPool                                     tangent_pool, adjoint_pool;
-  mutable std::deque<std::pair<VectorType, BlockVectorType>> tangent_guess_pairs;
-  std::deque<FluidPairSet>                                   fluid_history;
   double                                  tangent_difference_tolerance_factor = 1.0;
   std::function<void(VectorType const &)> mesh_update;
   std::function<void(VectorType &, VectorType const &, VectorType const &)> ale_perturbation;
@@ -4989,50 +3955,15 @@ private:
 
   int component = 0; // 0: full S, 1: fluid part only, 2: structure part only (diagnostics)
 
-  // projected initial guesses of the linear fluid solves (LinearizedInitialGuess)
-  bool                                 linearized_initial_guess = false;
-  unsigned int                         linearized_history       = 30;
-  mutable std::vector<BlockVectorType> fluid_history_b, fluid_history_x;
-
-  // predicted fluid states from the tangent solves (TangentStatePrediction)
-  bool                  tangent_state_prediction      = false;
+  // warm start of the fluid solves with the absolute accuracy of the cold solve of the time step
   bool                  warm_start_absolute_tolerance = false;
   bool                  projection_warm_start         = false;
   std::array<double, 3> projection_cold_residuals     = {{0.0, 0.0, 0.0}};
+  double                cold_initial_residual         = 0.0;
   std::shared_ptr<IncNS::TimeIntBDFCoupled<dim, Number>> time_integrator_coupled;
-  mutable bool                                           recording_tangents = false;
-  mutable std::vector<BlockVectorType>                   tangent_record;
-  bool                                                   prediction_valid      = false;
-  double                                                 cold_initial_residual = 0.0;
-  BlockVectorType                                        prediction_u, prediction_du;
-  VectorType prediction_g, prediction_d, last_evaluated_control;
-
-  // AffineStatePrediction: pairs of the current time step (frozen geometry)
-  bool                                                         affine_state_prediction    = false;
-  bool                                                         splitting_state_prediction = false;
-  std::shared_ptr<IncNS::TimeIntBDFDualSplitting<dim, Number>> time_integrator_splitting;
-  std::vector<VectorType>                                      splitting_state_w;
-  std::vector<std::array<VectorType, 3>>                       splitting_state_x;
-  mutable std::vector<VectorType>                              splitting_tangent_w;
-  mutable std::vector<std::array<VectorType, 3>>               splitting_tangent_x;
-  unsigned int                                                 affine_max_pairs = 64;
-  std::vector<VectorType>                                      affine_state_w;
-  std::vector<BlockVectorType>                                 affine_state_u;
-  mutable std::vector<VectorType>                              affine_tangent_w;
-  mutable std::vector<BlockVectorType>                         affine_tangent_u;
 
 public:
-  mutable unsigned int linearized_solves = 0, linearized_solves_skipped = 0,
-                       linearized_krylov_iterations = 0, predicted_states = 0;
-  // sum over the affine predictions of the relative part of w outside the span of the pairs
-  mutable double affine_remainder_sum = 0.0;
-  // TangentInitialGuess: predicted tangent solves and their remainder outside the span
-  mutable unsigned int tangent_predictions = 0;
-  // FluidKrylovRecycling: projections, applications of A to refresh the images, wall time
-  mutable unsigned int pool_projections      = 0;
-  mutable unsigned int pool_matvecs          = 0;
-  mutable double       time_pool_refresh     = 0.0;
-  mutable double       tangent_remainder_sum = 0.0;
+  mutable unsigned int linearized_solves = 0, linearized_krylov_iterations = 0;
   // wall time of the tangent applications (native formulation): total, linearized structure
   // solve, fluid part
   mutable double time_tangent_total     = 0.0;
@@ -5069,8 +4000,7 @@ private:
   mutable unsigned int                     coarse_builds            = 0;
 
 public:
-  // time step size of the last assembly of the frozen Jacobian and number of assemblies
-  mutable double       jacobian_time_step  = 0.0;
+  // number of assemblies of the frozen Jacobian
   mutable unsigned int jacobian_assemblies = 0;
 
 private:
