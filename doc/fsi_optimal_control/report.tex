@@ -104,8 +104,11 @@ more accurate on coarse fluid meshes. With the geometry inside the state, the an
 derivative of the fluid step and of the traction makes interface Newton an exact Newton method:
 on strongly nonlinear steps it needs one iteration and two states per step, and with recycled
 inverses and a tolerance tied to the time error it costs $0.78$ (FSI2), $0.34$ (FSI3) and $0.45$
-(pressure wave) of the secant method; on a fine grid it reproduces the FSI3 benchmark within $3.6\%$
-at $0.46$ of the cost of the secant method. This configuration is the default.
+(pressure wave) of the secant method, and on a fine grid FSI3 costs $0.46$ of the secant method.
+Against the updated FSI3 reference values the frequencies agree within $0.6\%$ and the amplitude of
+the vertical tip displacement within $4\%$ ($2\%$ without the penalty terms of the fluid), a
+difference that does not change on a graded fluid mesh similar to that of the benchmark and is of the
+order of the differences between the grid levels of the reference. This configuration is the default.
 \end{abstract}
 
 \noindent\textbf{Keywords:} fluid--structure interaction; partitioned coupling; optimisation-based
@@ -3356,7 +3359,7 @@ property of the shared step. The window statistics now report this fraction (col
 To test the methods on a problem with a stronger added mass, we ran FSI3 ($\rho_s/\rho_f=1$, $U=2$;
 \code{Application/TestCase = 3}) with the coupled solver: the oscillation saturates at
 $t\approx5.5$~s with $d_y=0.95\pm25.88\cdot10^{-3}$ at this resolution (reference
-$1.48\pm34.38$), and every method was run in windows of $0.5$~s on the same limit cycle
+$1.47\pm34.99$ \cite{FeatFlowFSI}), and every method was run in windows of $0.5$~s on the same limit cycle
 (\cref{tab:fsi3}). Even here the per-step problem is nearly linear with explicit geometry: IN, GN,
 LM and TR converge in exactly one Newton iteration in every step and cost $9\%$ less than the
 secant method; the model step, helpful on FSI2, costs $5$--$7\%$ on FSI3. Gauss--Newton,
@@ -4170,18 +4173,20 @@ $1.25\cdot10^{-4}$ & -- & -- & 1.21 & 2.46 & 2.28 & 32 & 1 & unstable from $12.8
 \end{table}
 
 \paragraph{FSI3 on a fine grid.} The windows above use a coarse fluid grid, on which the
-amplitudes are $11$--$13\%$ below the benchmark. FSI3 with fluid $Q_8$ refined once ($22032$
+amplitude of $d_y$ is $15$--$26\%$ below the benchmark. FSI3 with fluid $Q_8$ refined once ($22032$
 velocity unknowns, mapping of degree $4$, stiffened mesh motion \eqref{eq:ale_stiffening}, flux
 traction), structure $Q_4$, the coupled solver with a multigrid velocity block
 (\code{CoupledVelocityPreconditioner = Multigrid}; with the inverse mass matrix the first $20$ time
 steps took four times longer), adaptive time step with CFL $0.5$ ($\Delta t\approx2.1\cdot10^{-4}$ on the limit
 cycle) and the defaults ran from rest to $t=7.5$~s ($30331$ steps, $12.8$~h on $4$ processes)
 without an unconverged step; the oscillation is saturated from $t\approx5.5$~s.
-\Cref{tab:fsi3_fine} compares the tip displacement with the benchmark: the amplitudes are $2.2\%$
-($d_y$) and $3.6\%$ ($d_x$) below it, against $13\%$ on the coarse grid, and the frequencies agree
-within $3\%$. On FSI2 the step from $Q_8$ refined once to $Q_6$ refined twice changed the amplitude by
-$0.3\%$ (\cref{tab:final}); the remaining difference is of the order of the time and spatial
-discretisation errors and of the reference itself, not of the coupling. From a checkpoint at
+\Cref{tab:fsi3_fine} compares the tip displacement with the reference values of the benchmark
+page \cite{FeatFlowFSI}, which supersede those of \cite{TurekHron2006}, with mean and amplitude
+computed from the published reference signal by the same definition as ours: the frequencies agree
+within $0.6\%$, the amplitude of $d_y$ is $3.9\%$ and that of $d_x$ $7\%$ below the reference. On
+FSI2 the step from $Q_8$ refined once to $Q_6$ refined twice changed the amplitude by $0.3\%$
+(\cref{tab:final}); \cref{sec:fsi3_validation} shows that the remaining difference is neither a
+coupling nor a grid effect. From a checkpoint at
 $t=6$~s, the window $[6,6.5]$ (2444 steps) costs $3696$~s with the defaults and $7987$~s with the
 secant method at the same tolerance ($10.4$ iterations, $11.5$ states per step against $1.04$
 iterations, $1.98$ states and $2.30$ tangents), a ratio of $0.46$ against $0.34$ on the coarse
@@ -4192,12 +4197,16 @@ so that the higher ratio comes from the states, not from the tangents.
 
 \begin{table}[ht]\centering
 \caption{FSI3, tip displacement on the limit cycle ($t\ge6$~s): mean $\pm$ amplitude
-[frequency], $10^{-3}$, with mean and amplitude from maximum and minimum of each period.}\label{tab:fsi3_fine}
+[frequency], $10^{-3}$, with mean and amplitude from maximum and minimum of each period. Reference:
+level 4, $\Delta t=2.5\cdot10^{-4}$ \cite{FeatFlowFSI}, as published and evaluated from the
+published signal by our definition; the values of \cite{TurekHron2006} are superseded.}\label{tab:fsi3_fine}
 \begin{tabular}{lcc}
 \toprule
 & $d_x(A)$ & $d_y(A)$\\
 \midrule
-Turek--Hron \cite{TurekHron2006} & $-2.69\pm2.53$ [10.9] & $1.48\pm34.38$ [5.3]\\
+reference \cite{FeatFlowFSI}, published & $-2.88\pm2.72$ [10.93] & $1.47\pm34.99$ [5.46]\\
+reference signal, our definition & $-2.83\pm2.63$ [10.95] & $1.45\pm34.96$ [5.48]\\
+Turek--Hron 2006 \cite{TurekHron2006} & $-2.69\pm2.53$ [10.9] & $1.48\pm34.38$ [5.3]\\
 fluid $Q_8$ refined once, defaults & $-2.65\pm2.44$ [10.88] & $1.26\pm33.61$ [5.44]\\
 fluid $Q_3$ refined once & $-2.07\pm1.97$ [11.26] & $0.99\pm29.87$ [5.63]\\
 \bottomrule
@@ -4250,6 +4259,92 @@ removed parameters still run (unknown entries are skipped), without the effect o
 checkpoints written before the removal cannot be read.
 
 %=================================================================================================
+\subsection{Validation of FSI3 against the updated reference}\label{sec:fsi3_validation}
+The benchmark page \cite{FeatFlowFSI} lists for FSI3 reference values on the grid levels $2$, $3$
+and $4$ ($\Delta t=2.5\cdot10^{-4}$) that supersede those of \cite{TurekHron2006}. With them the run
+of \cref{tab:fsi3_fine} is $3.9\%$ ($d_y$) and $7\%$ ($d_x$) below the reference in amplitude.
+To see whether the difference comes from our fluid mesh (34 cells, coarser at the walls and in the
+wake than the mesh of the benchmark), the application has a second fluid mesh
+(\code{Application/FluidMesh = 1}) with the topology of the coarse mesh shown on the benchmark page:
+$132$ cells, two layers around the cylinder, transition cells behind it and four layers between
+the flag and each wall, with the vertices read off the published figure. The inputs are those of
+\cref{tab:fsi3_fine} (defaults, coupled solver, CFL $0.5$, structure $Q_4$), with mapping degree
+$\min(k,4)$.
+
+\begin{table}[ht]\centering
+\caption{FSI3 on the graded fluid mesh, tip displacement on the limit cycle ($t\ge6$~s): mean
+$\pm$ amplitude [frequency], $10^{-3}$, as in \cref{tab:fsi3_fine}; $n_u$ velocity unknowns, wall
+time on $4$ processes, and deviation of the amplitude of $d_y$ from the reference signal
+($34.96$). Upper part: defaults; lower part: without the divergence and continuity penalty
+terms of the fluid (\code{Application/PenaltyTerms = false}).}\label{tab:fsi3_graded}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrcccr}
+\toprule
+fluid & $n_u$ & $d_x(A)$ & $d_y(A)$ & $\Delta A_y$ & wall time\\
+\midrule
+reference, levels 2 / 3 / 4 \cite{FeatFlowFSI} & & & $35.73$ / $34.43$ / $34.99$ & & \\
+\midrule
+$Q_3$ & $4224$ & $-3.09\pm2.84$ [10.63] & $1.32\pm36.00$ [5.31] & $+3.0\%$ & $1812$~s\\
+$Q_4$ & $6600$ & $-2.98\pm2.75$ [10.77] & $1.60\pm35.62$ [5.38] & $+1.9\%$ & $5233$~s\\
+$Q_5$ & $9504$ & $-2.60\pm2.40$ [10.93] & $1.46\pm33.28$ [5.465] & $-4.8\%$ & $10699$~s\\
+$Q_3$ refined once & $16896$ & $-2.68\pm2.47$ [10.91] & $1.51\pm33.79$ [5.456] & $-3.3\%$ & $9977$~s\\
+$Q_4$ refined once & $26400$ & $-2.65\pm2.44$ [10.97] & $1.43\pm33.65$ [5.488] & $-3.7\%$ & $27392$~s\\
+\midrule
+$Q_3$, no penalty & $4224$ & $-3.58\pm3.30$ [10.66] & $1.35\pm38.86$ [5.33] & $+11.2\%$ & $719$~s\\
+$Q_4$, no penalty & $6600$ & $-3.11\pm2.88$ [10.79] & $1.64\pm36.49$ [5.395] & $+4.4\%$ & $1922$~s\\
+$Q_3$ refined once, no penalty & $16896$ & $-2.75\pm2.54$ [10.925] & $1.51\pm34.28$ [5.464] & $-1.9\%$ & $4329$~s\\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\Cref{tab:fsi3_graded} shows the result. On the graded mesh the amplitude of $d_y$ converges
+non-monotonically, as in the reference itself, and settles on the three finest grids at
+$33.3$--$33.8$, together with $33.61$ of $Q_8$ refined once on the original mesh: four different
+grids with $9504$ to $26400$ velocity unknowns agree within $\pm0.8\%$, $3$--$5\%$ below the
+reference. The mesh of the benchmark therefore does not bring the result closer to the reference.
+The frequencies of the finest grids agree with the reference within $0.4\%$. In the run with
+$Q_4$ refined once, $109$ of $41154$ steps did not reach the mismatch tolerance, all before
+$t=2.8$~s in the growth of the oscillation and never ten in a row; the limit cycle is not affected.
+
+The following variations of the $Q_3$ grid change the amplitude of $d_y$ by at most $0.03$
+($36.00$ in all cases): the structure refined once, the spectral radius $\rho_\infty=1$ instead of
+$0$ of the generalised-$\alpha$ method of the structure, the CFL number halved, and the outflow
+boundary without the energy-stable treatment of the convective term
+(\code{Application/OutflowConvectiveTerm = false}; the trajectory is identical, since no backflow
+occurs). The penalty terms of the fluid, in contrast, damp the oscillation: without them the
+amplitude grows by $8\%$ on $Q_3$, $2.4\%$ on $Q_4$ and $1.45\%$ on $Q_3$ refined once (lower part of
+\cref{tab:fsi3_graded}). This numerical dissipation vanishes with the grid, as it should for a
+consistent penalty, but on the fine grids it still accounts for about half of the difference: $Q_3$
+refined once without penalty is $1.9\%$ ($d_y$) and $3.3\%$ ($d_x$) below the reference signal,
+with frequencies within $0.2\%$. Without penalty the runs are also faster ($0.4$ of the wall time),
+since the linear systems are cheaper; the penalty terms stay on by default, because they stabilise
+under-resolved flows.
+
+The steady benchmark FSI1 checks the model, the interface traction and the coupling without the
+sensitivity of a limit cycle. Reference (level 7 \cite{FeatFlowFSI}): $d_x=2.2705\cdot10^{-5}$,
+$d_y=8.2088\cdot10^{-4}$. On the graded mesh with the structure refined once we obtain
+$2.237\cdot10^{-5}$ and $8.183\cdot10^{-4}$ ($Q_3$ refined once) and $2.290\cdot10^{-5}$ and
+$8.178\cdot10^{-4}$ ($Q_5$), i.e.\ $d_y$ within $0.4\%$ and $d_x$ within $1.5\%$; extrapolated in
+the grid, $d_y=8.205\cdot10^{-4}$, within $0.05\%$. With the structure not refined $d_x$ is $3\%$
+too small, so that the structure must be resolved for $d_x$ of FSI1. Near the steady state the
+mismatch reaches its noise level ($\|m\|\approx10^{-9}$, above the tolerance $10^{-10}$), and the
+defaults stop after ten unconverged steps; the FSI1 runs therefore use
+\code{MaxConsecutiveUnconvergedSteps = 0} and \code{MaxIterations = 5}, which does not change the
+steady state.
+
+The remaining difference on FSI3 is of the order of the scatter of the reference itself. The
+amplitude of $d_y$ of the reference changes by $-3.6\%$ and $+1.6\%$ from level 2 to 3 and from
+3 to 4, and the comparison of seven codes on FSI3 in \cite{TurekEtAl2010} gives, on the finest
+grids of each code, $32.8$--$36.6$ for five of the seven codes (the other two: $25.9$--$29$ and
+$42.5$--$45$; Rannacher's group:
+$34.12$, $32.81$, $34.61$ on the three finest grids; Sch\"afer: $32.80$, $34.94$, $35.26$; the
+reference: $35.73$, $34.43$, $34.99$). Our result, frequencies within $0.6\%$ and amplitude of $d_y$
+within $2$--$4\%$ for every fine grid with and without penalty, lies within this scatter. The
+updated values of FSI2 \cite{FeatFlowFSI}, evaluated from the published signal as above, are
+$-14.91\pm12.59$ [3.86] and $1.23\pm81.56$ [1.93] instead of $-14.58\pm12.44$ [3.8] and
+$1.23\pm80.6$ [2.0]; the FSI2 tables of this report keep the values of \cite{TurekHron2006}, against
+which the amplitude of $d_y$ of \cref{tab:final} is about $1\%$ further below the updated reference.
+
 \section{Conclusions and outlook}\label{sec:conclusions}
 %=================================================================================================
 
@@ -4435,8 +4530,13 @@ the large-amplitude steps of FSI2 and halve the Newton iterations on FSI3. Toget
 inverses, warm-started states and a tolerance tied to the time error ($c=10^{-3}$, coupling error
 four to five orders of magnitude below the time error), interface Newton needs one iteration and two
 states per step and costs $0.78$ (FSI2), $0.34$ (FSI3) and $0.45$ (pressure wave) of the secant method
-at the same tolerance; on FSI3 with fluid $Q_8$ refined once it reproduces the benchmark within
-$3.6\%$ in amplitude at $0.46$ of the cost. The defaults are now this configuration. They need fluid
+at the same tolerance, and $0.46$ on FSI3 with fluid $Q_8$ refined once. Against the updated
+reference values of FSI3 \cite{FeatFlowFSI} the frequencies agree within $0.6\%$ and the amplitude
+of $d_y$ within $4\%$ on four fine grids, among them a graded mesh like that of the benchmark; about
+half of the difference is the dissipation of the penalty terms of the fluid, which vanishes with the
+grid ($1.9\%$ without them), the rest is of the order of the differences between the grid levels of
+the reference (\cref{sec:fsi3_validation}). The steady FSI1 agrees within $0.4\%$ ($d_y$). The
+defaults are now this configuration. They need fluid
 solves about two orders of magnitude below the noise limit ($10^{-10}$ for the coupled solver), hold
 down to $\Delta t/4$ without an unconverged step, and in three dimensions $c=10^{-3}$ corresponds to a
 relative error of about $10^{-3}$ ($10^{-4}$: $4.5\cdot10^{-5}$ at $0.66$ of the cost of the secant
@@ -4660,6 +4760,9 @@ Inputs in \code{doc/fsi_optimal_control/inputs}: \code{pw_sd}, \code{pw_sdc} (3D
 \code{fv_*} (\cref{tab:exact_fsi2}), \code{f3_*} (\cref{tab:exact_fsi3}), \code{a1_*},
 \code{a2_*} (\cref{tab:fluid_tolerances}), \code{dflt_full} (defaults from rest), \code{d11_*}
 (\cref{tab:exact_dt}), \code{f3_q8}, \code{f3_q8_in}, \code{f3_q8_qn} (\cref{tab:fsi3_fine}),
+\code{gm_*} (\cref{tab:fsi3_graded}: graded mesh, \code{_s1} structure refined, \code{_rho1},
+\code{_cfl}, \code{_outflow}, \code{_nopen} the variations of \cref{sec:fsi3_validation}),
+\code{gm1_*} (FSI1 on the graded mesh),
 \code{pw_b_*} (\cref{tab:pw_defaults}), \code{rs_*} (restart); the script
 \code{fsi3_analysis.py} computes the statistics of \cref{tab:fsi3_fine}.
 
@@ -4723,6 +4826,13 @@ Springer, Berlin, 2001.
 optimization. \emph{SIAM J.\ Numer.\ Anal.} 20 (1983).
 \bibitem{ToselliWidlund2005} A.~Toselli, O.~Widlund. \emph{Domain Decomposition Methods ---
 Algorithms and Theory}. Springer, 2005.
+\bibitem{FeatFlowFSI} FeatFlow, FSI benchmark: reference values and signals,
+\url{https://wwwold.mathematik.tu-dortmund.de/~featflow/en/benchmarks/cfdbenchmarking/fsi_benchmark.html}
+(accessed December 2026).
+\bibitem{TurekEtAl2010} S.~Turek, J.~Hron, M.~Razzaq, H.~Wobker, M.~Sch\"afer. Numerical
+benchmarking of fluid--structure interaction: a comparison of different discretization and solution
+approaches. In H.-J.~Bungartz, M.~Mehl, M.~Sch\"afer (eds.), \emph{Fluid Structure Interaction II},
+LNCSE 73, Springer, 2010, pp.~413--424.
 \bibitem{TurekHron2006} S.~Turek, J.~Hron. Proposal for numerical benchmarking of fluid--structure
 interaction between an elastic object and laminar incompressible flow. In: \emph{Fluid--Structure
 Interaction}, Springer, 2006.

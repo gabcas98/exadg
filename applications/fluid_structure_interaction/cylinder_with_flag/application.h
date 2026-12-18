@@ -302,6 +302,12 @@ private:
                         mapping_degree,
                         "Degree of the fluid mapping (0: degree of the fluid velocity).",
                         dealii::Patterns::Integer(0));
+      prm.add_parameter("FluidMesh",
+                        fluid_mesh,
+                        "Coarse mesh of the fluid: 0 = block mesh with 34 cells (original), 1 = mesh "
+                        "with 132 cells graded towards the cylinder and the flag, following the "
+                        "coarse mesh shown by Turek and Hron.",
+                        dealii::Patterns::Integer(0, 1));
       prm.add_parameter("ALEStiffening",
                         ale_stiffening,
                         "Stiffness distribution of the ALE elasticity: 0 = band along the channel "
@@ -380,6 +386,11 @@ private:
                         penalty_terms,
                         "Divergence and continuity penalty terms of the fluid.",
                         dealii::Patterns::Bool());
+      prm.add_parameter("OutflowConvectiveTerm",
+                        outflow_convective_term,
+                        "Energy-stable treatment of the convective term on the outflow boundary "
+                        "(false: plain natural boundary condition, as in the benchmark).",
+                        dealii::Patterns::Bool());
       prm.add_parameter("ContinuityPenaltyUseBoundaryData",
                         continuity_penalty_use_boundary_data,
                         "Continuity penalty: use the Dirichlet data on boundary faces.",
@@ -428,10 +439,12 @@ private:
   double                    ale_abs_tol           = ABS_TOL;
   Structure::Preconditioner ale_preconditioner    = Structure::Preconditioner::Multigrid;
   double                    ale_rel_tol           = REL_TOL;
+  unsigned int              fluid_mesh            = 0;
   unsigned int              ale_stiffening        = 0;
   double                    ale_stiffening_max    = 1000.0;
   double                    ale_stiffening_radius = 0.02;
   bool                      continuity_penalty_use_boundary_data = true;
+  bool                      outflow_convective_term              = true;
 
   void
   set_parameters() final
@@ -445,7 +458,7 @@ private:
     param.equation_type                  = EquationType::NavierStokes;
     param.formulation_viscous_term       = FormulationViscousTerm::LaplaceFormulation;
     param.formulation_convective_term    = FormulationConvectiveTerm::ConvectiveFormulation;
-    param.use_outflow_bc_convective_term = true;
+    param.use_outflow_bc_convective_term = outflow_convective_term;
     param.right_hand_side                = false;
 
     // ALE
@@ -683,6 +696,12 @@ private:
   void
   create_triangulation(dealii::Triangulation<2> & tria)
   {
+    if(fluid_mesh == 1)
+    {
+      create_triangulation_graded(tria);
+      return;
+    }
+
     std::vector<dealii::Triangulation<2>> tria_vec;
     tria_vec.resize(11);
 
@@ -760,6 +779,250 @@ private:
       tria_vec_ptr[i] = &tria_vec[i];
 
     dealii::GridGenerator::merge_triangulations(tria_vec_ptr, tria);
+  }
+
+  /*
+   * Coarse mesh of the fluid with the topology of the coarse mesh shown by Turek and Hron for their
+   * benchmark (the fluid part, 132 cells): two layers of cells around the cylinder, transition
+   * cells behind it, and four layers of cells between the flag and each wall. The mesh is symmetric
+   * with respect to the axis of the flag, up to the distance to the walls. The vertices are read off
+   * the published figure and adapted to the length of the channel and of the flag.
+   */
+  void
+  create_triangulation_graded(dealii::Triangulation<2> & tria)
+  {
+    double const X_F   = X_C + R * std::cos(std::asin(T / (2.0 * R))); // begin of the flag
+    double const X_TIP = X_C + R + L_FLAG;                             // end of the flag
+    double const WALL  = -1.0;                                         // marks vertices on the walls
+
+    auto const circle = [&](double const degree) {
+      double const angle = degree * dealii::numbers::PI / 180.0;
+      return dealii::Point<2>(X_C + R * std::cos(angle), R * std::sin(angle));
+    };
+
+    // vertices of the upper half as (x, distance to the axis y = Y_C)
+    std::vector<dealii::Point<2>> const half = {
+      // 0-6: cylinder, from the stagnation point to the flag
+      dealii::Point<2>(X_C - R, 0.0),
+      circle(135.0),
+      circle(90.0),
+      circle(69.0),
+      circle(45.0),
+      circle(24.0),
+      dealii::Point<2>(X_F, T / 2.0),
+      // 7-13: first layer around the cylinder
+      {0.130, 0.0},
+      {0.150, 0.0495},
+      {0.200, 0.0695},
+      {0.2235, 0.0655},
+      {0.2485, 0.0485},
+      {0.2600, 0.0290},
+      {0.2600, T / 2.0},
+      // 14-20: second layer around the cylinder
+      {0.1005, 0.0},
+      {0.1285, 0.0685},
+      {0.200, 0.0975},
+      {0.2365, 0.0910},
+      {0.2680, 0.0695},
+      {0.2800, 0.0395},
+      {0.2800, T / 2.0},
+      // 21-29: transition behind the cylinder
+      {0.2680, 0.1180},
+      {0.2970, 0.0900},
+      {0.3290, 0.0900},
+      {0.3470, 0.1180},
+      {0.3660, 0.0685},
+      {0.3470, 0.0395},
+      {0.3110, 0.0395},
+      {0.3110, T / 2.0},
+      {0.3470, T / 2.0},
+      // 30-45: columns along the flag
+      {0.3940, 0.1180},
+      {0.3940, 0.0650},
+      {0.3940, 0.0290},
+      {0.3940, T / 2.0},
+      {0.4410, 0.1140},
+      {0.4410, 0.0650},
+      {0.4410, 0.0290},
+      {0.4410, T / 2.0},
+      {0.4870, 0.1075},
+      {0.4870, 0.0650},
+      {0.4870, 0.0290},
+      {0.4870, T / 2.0},
+      {0.5520, 0.1075},
+      {0.5520, 0.0650},
+      {0.5520, 0.0290},
+      {0.5520, T / 2.0},
+      // 46-51: tip of the flag
+      {X_TIP, T / 2.0},
+      {X_TIP, 0.0},
+      {0.6280, 0.1075},
+      {0.6280, 0.0650},
+      {0.6280, 0.0290},
+      {0.6280, 0.0},
+      // 52-63: wake
+      {0.7250, 0.0980},
+      {0.7250, 0.0490},
+      {0.7250, 0.0},
+      {0.8500, 0.1290},
+      {0.8500, 0.0645},
+      {0.8500, 0.0},
+      {0.9900, 0.1290},
+      {0.9900, 0.0645},
+      {0.9900, 0.0},
+      {1.1400, 0.1290},
+      {1.1400, 0.0645},
+      {1.1400, 0.0},
+      // 64-71: outflow part
+      {1.3000, 0.0980},
+      {1.3000, 0.0},
+      {1.5500, 0.0980},
+      {1.5500, 0.0},
+      {1.9500, 0.0980},
+      {1.9500, 0.0},
+      {L, 0.0980},
+      {L, 0.0},
+      // 72-73: inflow
+      {X_0, 0.0},
+      {X_0, 0.0685},
+      // 74-90: walls
+      {X_0, WALL},
+      {0.1285, WALL},
+      {0.2000, WALL},
+      {0.2365, WALL},
+      {0.2680, WALL},
+      {0.3470, WALL},
+      {0.3940, WALL},
+      {0.4410, WALL},
+      {0.4870, WALL},
+      {0.5520, WALL},
+      {0.7250, WALL},
+      {0.8500, WALL},
+      {0.9900, WALL},
+      {1.3000, WALL},
+      {1.5500, WALL},
+      {1.9500, WALL},
+      {L, WALL}};
+
+    // cells of the upper half, vertices in circular order
+    std::vector<std::array<unsigned int, 4>> const cells_half = {
+      // layers around the cylinder
+      {{0, 1, 8, 7}},
+      {{1, 2, 9, 8}},
+      {{2, 3, 10, 9}},
+      {{3, 4, 11, 10}},
+      {{4, 5, 12, 11}},
+      {{5, 6, 13, 12}},
+      {{7, 8, 15, 14}},
+      {{8, 9, 16, 15}},
+      {{9, 10, 17, 16}},
+      {{10, 11, 18, 17}},
+      {{11, 12, 19, 18}},
+      {{12, 13, 20, 19}},
+      // inflow and wall above the cylinder
+      {{72, 14, 15, 73}},
+      {{73, 15, 75, 74}},
+      {{15, 16, 76, 75}},
+      {{16, 17, 77, 76}},
+      {{17, 21, 78, 77}},
+      // transition behind the cylinder
+      {{17, 18, 22, 21}},
+      {{18, 19, 27, 22}},
+      {{21, 22, 23, 24}},
+      {{22, 27, 26, 23}},
+      {{23, 26, 25, 24}},
+      {{24, 25, 31, 30}},
+      {{25, 26, 32, 31}},
+      {{21, 24, 79, 78}},
+      {{24, 30, 80, 79}},
+      {{19, 20, 28, 27}},
+      {{27, 28, 29, 26}},
+      {{26, 29, 33, 32}},
+      // columns along the flag
+      {{33, 37, 36, 32}},
+      {{32, 36, 35, 31}},
+      {{31, 35, 34, 30}},
+      {{30, 34, 81, 80}},
+      {{37, 41, 40, 36}},
+      {{36, 40, 39, 35}},
+      {{35, 39, 38, 34}},
+      {{34, 38, 82, 81}},
+      {{41, 45, 44, 40}},
+      {{40, 44, 43, 39}},
+      {{39, 43, 42, 38}},
+      {{38, 42, 83, 82}},
+      {{45, 46, 50, 44}},
+      {{44, 50, 49, 43}},
+      {{43, 49, 48, 42}},
+      {{42, 48, 84, 83}},
+      {{46, 47, 51, 50}},
+      // wake
+      {{51, 54, 53, 50}},
+      {{50, 53, 52, 49}},
+      {{49, 52, 84, 48}},
+      {{54, 57, 56, 53}},
+      {{53, 56, 55, 52}},
+      {{52, 55, 85, 84}},
+      {{57, 60, 59, 56}},
+      {{56, 59, 58, 55}},
+      {{55, 58, 86, 85}},
+      {{60, 63, 62, 59}},
+      {{59, 62, 61, 58}},
+      {{58, 61, 87, 86}},
+      {{63, 65, 64, 62}},
+      {{62, 64, 87, 61}},
+      // outflow part
+      {{65, 67, 66, 64}},
+      {{64, 66, 88, 87}},
+      {{67, 69, 68, 66}},
+      {{66, 68, 89, 88}},
+      {{69, 71, 70, 68}},
+      {{68, 70, 90, 89}}};
+
+    // vertices of both halves, those on the axis are shared
+    std::vector<dealii::Point<2>> vertices;
+    std::vector<unsigned int>     upper(half.size()), lower(half.size());
+    for(unsigned int i = 0; i < half.size(); ++i)
+    {
+      bool const wall = half[i][1] == WALL;
+      upper[i]        = vertices.size();
+      vertices.push_back(dealii::Point<2>(half[i][0], wall ? H : Y_C + half[i][1]));
+      lower[i] = upper[i];
+      if(half[i][1] != 0.0)
+      {
+        lower[i] = vertices.size();
+        vertices.push_back(dealii::Point<2>(half[i][0], wall ? Y_0 : Y_C - half[i][1]));
+      }
+    }
+
+    // cells of both halves: counter-clockwise order, then lexicographic order of deal.II
+    std::vector<dealii::CellData<2>> cells;
+    for(auto const & numbering : {upper, lower})
+    {
+      for(auto const & cell : cells_half)
+      {
+        std::array<unsigned int, 4> v;
+        for(unsigned int i = 0; i < 4; ++i)
+          v[i] = numbering[cell[i]];
+
+        double area = 0.0;
+        for(unsigned int i = 0; i < 4; ++i)
+        {
+          dealii::Point<2> const & a = vertices[v[i]];
+          dealii::Point<2> const & b = vertices[v[(i + 1) % 4]];
+          area += 0.5 * (a[0] * b[1] - a[1] * b[0]);
+        }
+        if(area < 0.0)
+          std::swap(v[1], v[3]);
+
+        dealii::CellData<2> cell_data;
+        cell_data.vertices = {v[0], v[1], v[3], v[2]};
+        cells.push_back(cell_data);
+      }
+    }
+
+    dealii::GridTools::consistently_order_cells(cells);
+    tria.create_triangulation(vertices, cells, dealii::SubCellData());
   }
 
   void
