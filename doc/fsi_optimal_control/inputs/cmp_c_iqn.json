@@ -1,0 +1,50 @@
+{
+    "General": {
+        "Precision": "double",
+        "Dim": "3",
+        "IsTest": "false"
+    },
+    "SpatialResolutionFluid": {
+        "Degree": "2",
+        "RefineSpace": "0"
+    },
+    "SpatialResolutionStructure": {
+        "Degree": "2",
+        "RefineSpace": "0"
+    },
+    "Fluid": {
+        "TemporalDiscretization": "BDFDualSplitting"
+    },
+    "FSI": {
+        "AccelerationMethod": "IQN_ILS",
+        "AbsTol": "1.e-14",
+        "RelTol": "1.e-4",
+        "OmegaInit": "0.3",
+        "InitialGuessCouplingScheme": "SolutionExtrapolatedToEndOfTimeStep",
+        "PartitionedIterMax": "100",
+        "ReusedTimeSteps": "10",
+        "GeometricTolerance": "1.e-8",
+        "UpdateALE": "true",
+        "UpdateFluidVelocity": "true",
+        "UpdateFluidPressure": "true",
+        "MonitorPoint": "0.0055,0,0.025",
+        "TractionEvaluation": "Flux"
+    },
+    "Application": {
+        "EndTime": "0.02",
+        "CoupledFluidSolver": "true",
+        "CoupledSolverRelTol": "1.e-8",
+        "CoupledSolverAbsTol": "1.e-14",
+        "CoupledSchurDirect": "true",
+        "ALESolverRelTol": "1.e-8",
+        "StructurePreconditioner": "AMG",
+        "StructureNewtonRelTol": "1.e-10",
+        "StructureLinearRelTol": "1.e-10",
+        "StructurePreconditionerUpdate": "10"
+    },
+    "Output": {
+        "WriteOutput": "false",
+        "OutputDirectory": "output/cmp_c_iqn/",
+        "OutputName": "cmp_c_iqn"
+    }
+}

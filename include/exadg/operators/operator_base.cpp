@@ -1316,6 +1316,35 @@ OperatorBase<dim, Number, n_components>::create_standard_basis(unsigned int     
 
 template<int dim, typename Number, int n_components>
 void
+OperatorBase<dim, Number, n_components>::evaluate_add_unconstrained(VectorType &       dst,
+                                                                    VectorType const & src) const
+{
+  AssertThrow(not is_dg and data.dof_index_inhomogeneous != dealii::numbers::invalid_unsigned_int,
+              dealii::ExcMessage("evaluate_add_unconstrained(): continuous elements only."));
+  matrix_free->cell_loop(&This::cell_loop_unconstrained, this, dst, src);
+}
+
+template<int dim, typename Number, int n_components>
+void
+OperatorBase<dim, Number, n_components>::cell_loop_unconstrained(
+  dealii::MatrixFree<dim, Number> const & matrix_free,
+  VectorType &                            dst,
+  VectorType const &                      src,
+  Range const &                           range) const
+{
+  IntegratorCell integrator =
+    IntegratorCell(matrix_free, this->data.dof_index_inhomogeneous, this->data.quad_index);
+  for(auto cell = range.first; cell < range.second; ++cell)
+  {
+    this->reinit_cell(integrator, cell);
+    integrator.gather_evaluate(src, integrator_flags.cell_evaluate);
+    this->do_cell_integral(integrator);
+    integrator.integrate_scatter(integrator_flags.cell_integrate, dst);
+  }
+}
+
+template<int dim, typename Number, int n_components>
+void
 OperatorBase<dim, Number, n_components>::cell_loop_full_operator(
   dealii::MatrixFree<dim, Number> const & matrix_free,
   VectorType &                            dst,

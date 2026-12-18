@@ -1,0 +1,667 @@
+
+
+
+--> input file : input_reference.json
+
+
+
+________________________________________________________________________________
+                                                                                
+                ////////                      ///////   ////////                
+                ///                           ///  ///  ///                     
+                //////    ///  ///  ///////   ///  ///  /// ////                
+                ///         ////    //   //   ///  ///  ///  ///                
+                ////////  ///  ///  ///////// ///////   ////////                
+                                                                                
+               High-Order Discontinuous Galerkin for the Exa-Scale              
+________________________________________________________________________________
+
+
+MPI info:
+
+  Number of processes:                       2
+
+Setting up fluid-structure interaction solver:
+
+List of parameters for structure:
+
+Mathematical model:
+  Problem type:                              Unsteady
+  Body force:                                false
+  Large deformation:                         true
+  Pull back body force:                      false
+  Pull back traction:                        false
+  Material type:                             StVenantKirchhoff
+
+Physical quantities:
+  Density:                                   1.0000e+04
+
+Temporal discretization:
+  Start time:                                0.0000e+00
+  End time:                                  1.0000e-02
+  Max. number of time steps:                 4294967295
+  Temporal refinements:                      0
+  Time integration type:                     BossakAlpha
+  Spectral radius:                           0.0000e+00
+  Solver information:
+  Interval physical time:                    1.7977e+308
+  Interval wall time:                        1.7977e+308
+  Interval time steps:                       100
+
+Spatial Discretization:
+  Triangulation type:                        Distributed
+  Element type:                              Hypercube
+  Number of global refinements:              0
+  Create coarse triangulations:              false
+  Mapping degree:                            2
+  Polynomial degree:                         2
+  Use matrix-based operator:                 false
+
+Solver:
+
+Newton:
+  Maximum number of iterations:              10000
+  Absolute solver tolerance:                 1.0000e-08
+  Relative solver tolerance:                 1.0000e-06
+
+Linear solver:
+  Solver:                                    FGMRES
+  Maximum number of iterations:              10000
+  Absolute solver tolerance:                 1.0000e-20
+  Relative solver tolerance:                 1.0000e-12
+  Maximum size of Krylov space:              100
+  Preconditioner:                            Direct
+
+Generating grid for 2-dimensional problem:
+
+  Max. number of refinements:                0
+  Number of cells:                           16
+
+Construct elasticity operator ...
+
+Continuous Galerkin finite element discretization:
+
+  degree of 1D polynomials:                  2
+  number of dofs per cell:                   18
+  number of dofs (total):                    198
+
+... done!
+
+Setup elasticity operator ...
+
+... done!
+
+Setup elasticity time integrator ...
+
+... done!
+
+List of parameters for incompressible flow solver:
+
+Mathematical model:
+  Problem type:                              Unsteady
+  Equation type:                             NavierStokes
+  Formulation of viscous term:               DivergenceFormulation
+  Formulation of convective term:            ConvectiveFormulation
+  Outflow BC for convective term:            true
+  Right-hand side:                           false
+  Boussinesq term:                           false
+  Boussinesq - dynamic part only:            false
+  Use ALE formulation:                       true
+  Mesh movement type:                        Elasticity
+  NBC with variable normal vector:           false
+
+Physical quantities:
+  Start time:                                0.0000e+00
+  End time:                                  1.0000e-02
+  Viscosity:                                 1.0000e-03
+  Density:                                   1.0000e+03
+
+Temporal discretization:
+  Temporal discretization method:            BDFCoupledSolution
+  Calculation of time step size:             UserSpecified
+  Adaptive time stepping:                    false
+  Maximum number of time steps:              4294967295
+  Temporal refinements:                      0
+  Order of time integration scheme:          2
+  Start with low order method:               true
+  Treatment of convective term:              Explicit
+  Solver information:
+  Interval physical time:                    1.7977e+308
+  Interval wall time:                        1.7977e+308
+  Interval time steps:                       100
+  Restarted simulation:                      false
+  Restart:
+  Write restart:                             false
+
+Spatial discretization:
+  Triangulation type:                        Distributed
+  Element type:                              Hypercube
+  Number of global refinements:              0
+  Create coarse triangulations:              false
+  Mapping degree:                            2
+  Mapping degree coarse grids:               2
+  FE space:                                  L2
+  Polynomial degree velocity:                2
+  Polynomial degree pressure:                MixedOrder
+  Convective term - Upwind factor:           1.0000e+00
+  Convective term - Type of Dirichlet BC's:  Mirror
+  Viscous term - IP formulation:             SIPG
+  Viscous term - IP factor:                  1.0000e+00
+  Penalty term formulation viscous term:     Symmetrized
+  Grad(p) - integration by parts:            true
+  Grad(p) - formulation:                     Weak
+  Grad(p) - use boundary data:               true
+  Div(u) . integration by parts:             true
+  Div(u) - formulation:                      Weak
+  Div(u) - use boundary data:                true
+  Adjust pressure level (if undefined):      ApplyZeroMeanValue
+  Use divergence penalty term:               true
+  Penalty factor divergence:                 1.0000e+00
+  Use continuity penalty term:               true
+  Apply penalty terms in postprocessing step:false
+  Use boundary data:                         true
+  Penalty factor continuity:                 1.0000e+00
+  Continuity penalty term components:        Normal
+  Type of penalty parameter:                 ConvectiveTerm
+
+Turbulence:
+  Use turbulence model:                      false
+
+Rheology:
+  Use generalized Newtonian model:           false
+
+Numerical parameters:
+  Block Jacobi matrix-free:                  false
+  Use cell-based face loops:                 false
+  Quadrature rule linearization:             Overintegration32k
+
+Coupled Navier-Stokes solver:
+  Use scaling of continuity equation:        false
+
+Linear solver:
+  Solver:                                    FGMRES
+  Maximum number of iterations:              10000
+  Absolute solver tolerance:                 1.0000e-14
+  Relative solver tolerance:                 1.0000e-12
+  Maximum size of Krylov space:              100
+  Preconditioner:                            BlockTriangular
+  Update preconditioner:                     false
+
+  Velocity/momentum block:
+  Preconditioner:                            InverseMassMatrix
+
+  Pressure/Schur-complement block:
+  Preconditioner:                            PressureConvectionDiffusion
+  Direct solver for Laplace operator:        true
+  Exact inversion of Laplace operator:       false
+
+Generating grid for 2-dimensional problem:
+
+  Max. number of refinements:                0
+  Number of cells:                           34
+
+List of parameters for ALE solver (elasticity):
+
+Mathematical model:
+  Problem type:                              Steady
+  Body force:                                false
+  Large deformation:                         false
+  Material type:                             StVenantKirchhoff
+
+Physical quantities:
+
+Temporal discretization:
+
+Spatial Discretization:
+  Triangulation type:                        Distributed
+  Element type:                              Hypercube
+  Number of global refinements:              0
+  Create coarse triangulations:              false
+  Mapping degree:                            1
+  Polynomial degree:                         2
+  Use matrix-based operator:                 false
+
+Solver:
+
+Linear solver:
+  Solver:                                    FGMRES
+  Maximum number of iterations:              10000
+  Absolute solver tolerance:                 1.0000e-08
+  Relative solver tolerance:                 1.0000e-06
+  Maximum size of Krylov space:              100
+  Preconditioner:                            Direct
+
+Construct elasticity operator ...
+
+Continuous Galerkin finite element discretization:
+
+  degree of 1D polynomials:                  2
+  number of dofs per cell:                   18
+  number of dofs (total):                    344
+
+... done!
+
+Setup elasticity operator ...
+
+... done!
+
+Construct incompressible Navier-Stokes operator ...
+Velocity:
+  degree of 1D polynomials:                  2
+  number of dofs per cell:                   18
+  number of dofs (total):                    612
+Pressure:
+  degree of 1D polynomials:                  1
+  number of dofs per cell:                   4
+  number of dofs (total):                    136
+Velocity and pressure:
+  number of dofs per cell:                   22
+  number of dofs (total):                    748
+
+... done!
+
+Setup incompressible Navier-Stokes operator ...
+
+... done!
+
+Setup Multistep time integrator ...
+
+User specified time step size:
+
+  time step size:                            1.0000e-03
+
+... done!
+
+Setup interface coupling structure -> ALE ...
+
+... done!
+
+Setup interface coupling fluid -> structure ...
+
+... done!
+
+Setup optimal-control interface coupling ...
+  method schedule:   t>=0.0000e+00: InterfaceNewton
+  note: InterfaceEquation = true: GaussNewton is identical to InterfaceNewton, LevenbergMarquardt and TrustRegion are InterfaceNewton with a different globalization in the GMRES subspace.
+  method:            InterfaceQuasiNewton
+  regularization:    0.0000e+00
+  geometry its.:     1
+  control space:     Structure
+  interface dofs:    130
+  control degree reduction: 0
+  preconditioner:    None
+  metric eigenvalue range (l^2 K + M, M): 1.0000e+00 ... 1.0000e+00
+
+... done!
+
+Starting time loop ...
+
+________________________________________________________________________________
+
+ Time step number = 1       t = 0.00000e+00 -> t + dt = 1.00000e-03
+________________________________________________________________________________
+
+Starting time loop ...
+
+Optimal control: method InterfaceNewton from t = 0.00000e+00
+OC step: t = 1.000000e-03, iterations = 1, states = 2, tangents = 3, adjoints = 0, converged = yes
+FSI interface forces: t = 0.00000000e+00, F_pressure = 1.14300473e-03 3.47814785e-04, F_viscous = -4.51983425e-06 -4.65080173e-08, F_penalty = -4.55935606e-05 -2.23349747e-07, F_control = -1.07902284e-03 -2.98581064e-04
+FSI step summary: t = 1.000000e-03, |d_s| = 1.789869662045e-09, |v_s| = 2.684804493068e-06
+FSI monitor point: t = 1.0000000000e-03, d = -1.3730867576e-10 -1.4166960650e-12, v = -2.0596301364e-07 -2.1250440976e-09
+OC step: t = 2.000000e-03, iterations = 1, states = 2, tangents = 2, adjoints = 0, converged = yes
+FSI interface forces: t = 1.00000000e-03, F_pressure = 5.70357880e-03 9.69590423e-04, F_viscous = -1.74403245e-05 -1.70195077e-07, F_penalty = -1.95651597e-04 -1.27220244e-06, F_control = -5.48227783e-03 -1.08410463e-03
+FSI step summary: t = 2.000000e-03, |d_s| = 9.483192135828e-09, |v_s| = 1.064767684957e-05
+FSI monitor point: t = 2.0000000000e-03, d = -8.0635487410e-10 -8.8642684358e-12, v = -9.3491495963e-07 -1.0463010524e-08
+OC step: t = 3.000000e-03, iterations = 1, states = 2, tangents = 2, adjoints = 0, converged = yes
+FSI interface forces: t = 2.00000000e-03, F_pressure = 1.68764533e-02 1.97112317e-03, F_viscous = -3.49087261e-05 -3.70206070e-07, F_penalty = -5.28772024e-04 -2.35801260e-06, F_control = -1.62922356e-02 -1.63209256e-03
+FSI step summary: t = 3.000000e-03, |d_s| = 2.748636108407e-08, |v_s| = 2.321675509450e-05
+FSI monitor point: t = 3.0000000000e-03, d = -2.7009810000e-09 -2.8018119747e-11, v = -2.5074160896e-06 -2.5006990781e-08
+OC step: t = 4.000000e-03, iterations = 1, states = 2, tangents = 2, adjoints = 0, converged = yes
+FSI interface forces: t = 3.00000000e-03, F_pressure = 3.78885034e-02 1.75936350e-03, F_viscous = -5.63774066e-05 -6.35551682e-07, F_penalty = -1.08552397e-03 -4.37998391e-06, F_control = -3.67396955e-02 -2.12210913e-03
+FSI step summary: t = 4.000000e-03, |d_s| = 5.993633546448e-08, |v_s| = 3.983817191243e-05
+FSI monitor point: t = 4.0000000000e-03, d = -6.8061755188e-09 -6.4011586522e-11, v = -5.2104787153e-06 -4.4413274508e-08
+OC step: t = 5.000000e-03, iterations = 1, states = 2, tangents = 2, adjoints = 0, converged = yes
+FSI interface forces: t = 4.00000000e-03, F_pressure = 7.08955256e-02 2.29237094e-03, F_viscous = -8.29196524e-05 -1.00480945e-06, F_penalty = -1.88734968e-03 -6.81579270e-06, F_control = -6.89234830e-02 -2.32625714e-03
+FSI step summary: t = 5.000000e-03, |d_s| = 1.103227815338e-07, |v_s| = 5.966353987784e-05
+FSI monitor point: t = 5.0000000000e-03, d = -1.4326472525e-08 -1.1989008891e-10, v = -9.2278482505e-06 -6.5821020198e-08
+
+FSI checkpoint written at t = 5.000000e-03
+OC step: t = 6.000000e-03, iterations = 1, states = 2, tangents = 2, adjoints = 0, converged = yes
+FSI interface forces: t = 5.00000000e-03, F_pressure = 1.16653363e-01 2.51757214e-03, F_viscous = -1.14890580e-04 -1.48831650e-06, F_penalty = -2.96784113e-03 -9.66201288e-06, F_control = -1.13584145e-01 -2.30302074e-03
+FSI step summary: t = 6.000000e-03, |d_s| = 1.812138366313e-07, |v_s| = 8.176382053555e-05
+FSI monitor point: t = 6.0000000000e-03, d = -2.6608994402e-08 -1.9568685767e-10, v = -1.4663634312e-05 -8.5755901947e-08
+OC step: t = 7.000000e-03, iterations = 1, states = 2, tangents = 3, adjoints = 0, converged = yes
+FSI interface forces: t = 6.00000000e-03, F_pressure = 1.74809130e-01 2.25068579e-03, F_viscous = -1.51093900e-04 -2.06208943e-06, F_penalty = -4.38213319e-03 -1.31733778e-05, F_control = -1.70325407e-01 -2.21637033e-03
+FSI step summary: t = 7.000000e-03, |d_s| = 2.742859585108e-07, |v_s| = 1.054658162884e-04
+FSI monitor point: t = 7.0000000000e-03, d = -4.5054480589e-08 -2.8962731758e-10, v = -2.1526968341e-05 -1.0301230548e-07
+OC step: t = 8.000000e-03, iterations = 1, states = 2, tangents = 2, adjoints = 0, converged = yes
+FSI interface forces: t = 7.00000000e-03, F_pressure = 2.44283301e-01 2.00233071e-03, F_viscous = -1.89759061e-04 -2.70043324e-06, F_penalty = -6.18990569e-03 -1.71506646e-05, F_control = -2.37999988e-01 -1.99545067e-03
+FSI step summary: t = 8.000000e-03, |d_s| = 3.905616847224e-07, |v_s| = 1.304230871725e-04
+FSI monitor point: t = 8.0000000000e-03, d = -7.1001609589e-08 -3.9930145755e-10, v = -2.9697950407e-05 -1.1754098000e-07
+OC step: t = 9.000000e-03, iterations = 1, states = 2, tangents = 1, adjoints = 0, converged = yes
+FSI interface forces: t = 8.00000000e-03, F_pressure = 3.23363572e-01 1.68059884e-03, F_viscous = -2.29823684e-04 -3.38224416e-06, F_penalty = -8.43430714e-03 -2.13517823e-05, F_control = -3.14854528e-01 -1.58259024e-03
+FSI step summary: t = 9.000000e-03, |d_s| = 5.306819044982e-07, |v_s| = 1.565625342816e-04
+FSI monitor point: t = 9.0000000000e-03, d = -1.0559713237e-07 -5.2163332629e-10, v = -3.8919719667e-05 -1.2866073312e-07
+OC step: t = 1.000000e-02, iterations = 1, states = 2, tangents = 1, adjoints = 0, converged = yes
+FSI interface forces: t = 9.00000000e-03, F_pressure = 4.09648175e-01 1.53666338e-03, F_viscous = -2.71367892e-04 -4.10456287e-06, F_penalty = -1.11341682e-02 -2.53232917e-05, F_control = -3.98468341e-01 -9.41287245e-04
+FSI step summary: t = 1.000000e-02, |d_s| = 6.951420120253e-07, |v_s| = 1.840091426083e-04
+FSI monitor point: t = 1.0000000000e-02, d = -1.4968447579e-07 -6.5225489945e-10, v = -4.8833253749e-05 -1.3476642538e-07
+
+
+
+--> input file : input_restart.json
+
+
+
+________________________________________________________________________________
+                                                                                
+                ////////                      ///////   ////////                
+                ///                           ///  ///  ///                     
+                //////    ///  ///  ///////   ///  ///  /// ////                
+                ///         ////    //   //   ///  ///  ///  ///                
+                ////////  ///  ///  ///////// ///////   ////////                
+                                                                                
+               High-Order Discontinuous Galerkin for the Exa-Scale              
+________________________________________________________________________________
+
+
+MPI info:
+
+  Number of processes:                       2
+
+Setting up fluid-structure interaction solver:
+
+List of parameters for structure:
+
+Mathematical model:
+  Problem type:                              Unsteady
+  Body force:                                false
+  Large deformation:                         true
+  Pull back body force:                      false
+  Pull back traction:                        false
+  Material type:                             StVenantKirchhoff
+
+Physical quantities:
+  Density:                                   1.0000e+04
+
+Temporal discretization:
+  Start time:                                0.0000e+00
+  End time:                                  1.0000e-02
+  Max. number of time steps:                 4294967295
+  Temporal refinements:                      0
+  Time integration type:                     BossakAlpha
+  Spectral radius:                           0.0000e+00
+  Solver information:
+  Interval physical time:                    1.7977e+308
+  Interval wall time:                        1.7977e+308
+  Interval time steps:                       100
+
+Spatial Discretization:
+  Triangulation type:                        Distributed
+  Element type:                              Hypercube
+  Number of global refinements:              0
+  Create coarse triangulations:              false
+  Mapping degree:                            2
+  Polynomial degree:                         2
+  Use matrix-based operator:                 false
+
+Solver:
+
+Newton:
+  Maximum number of iterations:              10000
+  Absolute solver tolerance:                 1.0000e-08
+  Relative solver tolerance:                 1.0000e-06
+
+Linear solver:
+  Solver:                                    FGMRES
+  Maximum number of iterations:              10000
+  Absolute solver tolerance:                 1.0000e-20
+  Relative solver tolerance:                 1.0000e-12
+  Maximum size of Krylov space:              100
+  Preconditioner:                            Direct
+
+Generating grid for 2-dimensional problem:
+
+  Max. number of refinements:                0
+  Number of cells:                           16
+
+Construct elasticity operator ...
+
+Continuous Galerkin finite element discretization:
+
+  degree of 1D polynomials:                  2
+  number of dofs per cell:                   18
+  number of dofs (total):                    198
+
+... done!
+
+Setup elasticity operator ...
+
+... done!
+
+Setup elasticity time integrator ...
+
+... done!
+
+List of parameters for incompressible flow solver:
+
+Mathematical model:
+  Problem type:                              Unsteady
+  Equation type:                             NavierStokes
+  Formulation of viscous term:               DivergenceFormulation
+  Formulation of convective term:            ConvectiveFormulation
+  Outflow BC for convective term:            true
+  Right-hand side:                           false
+  Boussinesq term:                           false
+  Boussinesq - dynamic part only:            false
+  Use ALE formulation:                       true
+  Mesh movement type:                        Elasticity
+  NBC with variable normal vector:           false
+
+Physical quantities:
+  Start time:                                0.0000e+00
+  End time:                                  1.0000e-02
+  Viscosity:                                 1.0000e-03
+  Density:                                   1.0000e+03
+
+Temporal discretization:
+  Temporal discretization method:            BDFCoupledSolution
+  Calculation of time step size:             UserSpecified
+  Adaptive time stepping:                    false
+  Maximum number of time steps:              4294967295
+  Temporal refinements:                      0
+  Order of time integration scheme:          2
+  Start with low order method:               true
+  Treatment of convective term:              Explicit
+  Solver information:
+  Interval physical time:                    1.7977e+308
+  Interval wall time:                        1.7977e+308
+  Interval time steps:                       100
+  Restarted simulation:                      false
+  Restart:
+  Write restart:                             false
+
+Spatial discretization:
+  Triangulation type:                        Distributed
+  Element type:                              Hypercube
+  Number of global refinements:              0
+  Create coarse triangulations:              false
+  Mapping degree:                            2
+  Mapping degree coarse grids:               2
+  FE space:                                  L2
+  Polynomial degree velocity:                2
+  Polynomial degree pressure:                MixedOrder
+  Convective term - Upwind factor:           1.0000e+00
+  Convective term - Type of Dirichlet BC's:  Mirror
+  Viscous term - IP formulation:             SIPG
+  Viscous term - IP factor:                  1.0000e+00
+  Penalty term formulation viscous term:     Symmetrized
+  Grad(p) - integration by parts:            true
+  Grad(p) - formulation:                     Weak
+  Grad(p) - use boundary data:               true
+  Div(u) . integration by parts:             true
+  Div(u) - formulation:                      Weak
+  Div(u) - use boundary data:                true
+  Adjust pressure level (if undefined):      ApplyZeroMeanValue
+  Use divergence penalty term:               true
+  Penalty factor divergence:                 1.0000e+00
+  Use continuity penalty term:               true
+  Apply penalty terms in postprocessing step:false
+  Use boundary data:                         true
+  Penalty factor continuity:                 1.0000e+00
+  Continuity penalty term components:        Normal
+  Type of penalty parameter:                 ConvectiveTerm
+
+Turbulence:
+  Use turbulence model:                      false
+
+Rheology:
+  Use generalized Newtonian model:           false
+
+Numerical parameters:
+  Block Jacobi matrix-free:                  false
+  Use cell-based face loops:                 false
+  Quadrature rule linearization:             Overintegration32k
+
+Coupled Navier-Stokes solver:
+  Use scaling of continuity equation:        false
+
+Linear solver:
+  Solver:                                    FGMRES
+  Maximum number of iterations:              10000
+  Absolute solver tolerance:                 1.0000e-14
+  Relative solver tolerance:                 1.0000e-12
+  Maximum size of Krylov space:              100
+  Preconditioner:                            BlockTriangular
+  Update preconditioner:                     false
+
+  Velocity/momentum block:
+  Preconditioner:                            InverseMassMatrix
+
+  Pressure/Schur-complement block:
+  Preconditioner:                            PressureConvectionDiffusion
+  Direct solver for Laplace operator:        true
+  Exact inversion of Laplace operator:       false
+
+Generating grid for 2-dimensional problem:
+
+  Max. number of refinements:                0
+  Number of cells:                           34
+
+List of parameters for ALE solver (elasticity):
+
+Mathematical model:
+  Problem type:                              Steady
+  Body force:                                false
+  Large deformation:                         false
+  Material type:                             StVenantKirchhoff
+
+Physical quantities:
+
+Temporal discretization:
+
+Spatial Discretization:
+  Triangulation type:                        Distributed
+  Element type:                              Hypercube
+  Number of global refinements:              0
+  Create coarse triangulations:              false
+  Mapping degree:                            1
+  Polynomial degree:                         2
+  Use matrix-based operator:                 false
+
+Solver:
+
+Linear solver:
+  Solver:                                    FGMRES
+  Maximum number of iterations:              10000
+  Absolute solver tolerance:                 1.0000e-08
+  Relative solver tolerance:                 1.0000e-06
+  Maximum size of Krylov space:              100
+  Preconditioner:                            Direct
+
+Construct elasticity operator ...
+
+Continuous Galerkin finite element discretization:
+
+  degree of 1D polynomials:                  2
+  number of dofs per cell:                   18
+  number of dofs (total):                    344
+
+... done!
+
+Setup elasticity operator ...
+
+... done!
+
+Construct incompressible Navier-Stokes operator ...
+Velocity:
+  degree of 1D polynomials:                  2
+  number of dofs per cell:                   18
+  number of dofs (total):                    612
+Pressure:
+  degree of 1D polynomials:                  1
+  number of dofs per cell:                   4
+  number of dofs (total):                    136
+Velocity and pressure:
+  number of dofs per cell:                   22
+  number of dofs (total):                    748
+
+... done!
+
+Setup incompressible Navier-Stokes operator ...
+
+... done!
+
+Setup Multistep time integrator ...
+
+User specified time step size:
+
+  time step size:                            1.0000e-03
+
+... done!
+
+Setup interface coupling structure -> ALE ...
+
+... done!
+
+Setup interface coupling fluid -> structure ...
+
+... done!
+
+Setup optimal-control interface coupling ...
+  method schedule:   t>=0.0000e+00: InterfaceNewton
+  note: InterfaceEquation = true: GaussNewton is identical to InterfaceNewton, LevenbergMarquardt and TrustRegion are InterfaceNewton with a different globalization in the GMRES subspace.
+  method:            InterfaceQuasiNewton
+  regularization:    0.0000e+00
+  geometry its.:     1
+  control space:     Structure
+  interface dofs:    130
+  control degree reduction: 0
+  preconditioner:    None
+  metric eigenvalue range (l^2 K + M, M): 1.0000e+00 ... 1.0000e+00
+
+... done!
+
+FSI checkpoint read at t = 5.000000e-03
+
+Optimal control: method InterfaceNewton from t = 0.005
+OC step: t = 6.000000e-03, iterations = 1, states = 2, tangents = 2, adjoints = 0, converged = yes
+FSI interface forces: t = 5.00000000e-03, F_pressure = 1.16653363e-01 2.51757212e-03, F_viscous = -1.14890580e-04 -1.48831650e-06, F_penalty = -2.96784113e-03 -9.66201290e-06, F_control = -1.13584145e-01 -2.30302075e-03
+FSI step summary: t = 6.000000e-03, |d_s| = 1.812138366305e-07, |v_s| = 8.176382053450e-05
+FSI monitor point: t = 6.0000000000e-03, d = -2.6608994402e-08 -1.9568685769e-10, v = -1.4663634312e-05 -8.5755901968e-08
+OC step: t = 7.000000e-03, iterations = 1, states = 2, tangents = 3, adjoints = 0, converged = yes
+FSI interface forces: t = 6.00000000e-03, F_pressure = 1.74809130e-01 2.25068579e-03, F_viscous = -1.51093900e-04 -2.06208943e-06, F_penalty = -4.38213319e-03 -1.31733778e-05, F_control = -1.70325407e-01 -2.21637033e-03
+FSI step summary: t = 7.000000e-03, |d_s| = 2.742859585089e-07, |v_s| = 1.054658162872e-04
+FSI monitor point: t = 7.0000000000e-03, d = -4.5054480589e-08 -2.8962731762e-10, v = -2.1526968341e-05 -1.0301230551e-07
+OC step: t = 8.000000e-03, iterations = 1, states = 2, tangents = 2, adjoints = 0, converged = yes
+FSI interface forces: t = 7.00000000e-03, F_pressure = 2.44283301e-01 2.00233071e-03, F_viscous = -1.89759061e-04 -2.70043324e-06, F_penalty = -6.18990569e-03 -1.71506646e-05, F_control = -2.37999988e-01 -1.99545067e-03
+FSI step summary: t = 8.000000e-03, |d_s| = 3.905616847196e-07, |v_s| = 1.304230871716e-04
+FSI monitor point: t = 8.0000000000e-03, d = -7.1001609588e-08 -3.9930145758e-10, v = -2.9697950407e-05 -1.1754097997e-07
+OC step: t = 9.000000e-03, iterations = 1, states = 2, tangents = 1, adjoints = 0, converged = yes
+FSI interface forces: t = 8.00000000e-03, F_pressure = 3.23363572e-01 1.68059873e-03, F_viscous = -2.29823684e-04 -3.38224416e-06, F_penalty = -8.43430714e-03 -2.13517824e-05, F_control = -3.14854528e-01 -1.58259028e-03
+FSI step summary: t = 9.000000e-03, |d_s| = 5.306819044955e-07, |v_s| = 1.565625342824e-04
+FSI monitor point: t = 9.0000000000e-03, d = -1.0559713237e-07 -5.2163332629e-10, v = -3.8919719668e-05 -1.2866073308e-07
+OC step: t = 1.000000e-02, iterations = 1, states = 2, tangents = 1, adjoints = 0, converged = yes
+FSI interface forces: t = 9.00000000e-03, F_pressure = 4.09648175e-01 1.53666694e-03, F_viscous = -2.71367891e-04 -4.10456296e-06, F_penalty = -1.11341682e-02 -2.53232883e-05, F_control = -3.98468341e-01 -9.41286188e-04
+FSI step summary: t = 1.000000e-02, |d_s| = 6.951420120332e-07, |v_s| = 1.840091426298e-04
+FSI monitor point: t = 1.0000000000e-02, d = -1.4968447581e-07 -6.5225489563e-10, v = -4.8833253774e-05 -1.3476641966e-07

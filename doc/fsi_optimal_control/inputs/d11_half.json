@@ -1,0 +1,55 @@
+{
+  "General": {
+    "Precision": "double",
+    "Dim": "2",
+    "IsTest": "false"
+  },
+  "SpatialResolutionFluid": {
+    "Degree": "3",
+    "RefineSpace": "1"
+  },
+  "SpatialResolutionStructure": {
+    "Degree": "4",
+    "RefineSpace": "0"
+  },
+  "FSI": {
+    "AccelerationMethod": "OptimalControl",
+    "AbsTol": "1.e-14",
+    "RelTol": "1.e-5",
+    "OmegaInit": "0.3",
+    "ReusedTimeSteps": "8",
+    "PartitionedIterMax": "100",
+    "MonitorPoint": "0.6,0.2",
+    "TractionEvaluation": "Flux",
+    "CheckpointRead": "true",
+    "CheckpointFile": "output/fast_pre/cp"
+  },
+  "Application": {
+    "TractionCoupling": "false",
+    "CoupledFluidSolver": "true",
+    "PullBackTraction": "false",
+    "EndTime": "13.5",
+    "SpectralRadius": "0.0",
+    "AdaptiveTimeStepping": "true",
+    "CoupledSolverRelTol": "1.e-10",
+    "CoupledSchurCoarseSolver": "CG",
+    "CoupledSchurCoarsePreconditioner": "AMG",
+    "CoupledSchurMultigridType": "cphMG",
+    "StructurePreconditioner": "Direct",
+    "StructurePreconditionerUpdate": "10",
+    "ALEPreconditioner": "Direct",
+    "PressurePoissonPreconditioner": "Direct",
+    "CoupledSchurDirect": "true",
+    "TestCase": "2",
+    "TimeStepSize": "5.e-4"
+  },
+  "Output": {
+    "OutputDirectory": "output/d11_half/",
+    "OutputName": "d11_half",
+    "WriteOutput": "false"
+  },
+  "OptimalControl": {
+    "Verbose": "false",
+    "MethodSchedule": "0:InterfaceNewton"
+  }
+}

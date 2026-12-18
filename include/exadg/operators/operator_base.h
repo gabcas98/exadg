@@ -344,6 +344,14 @@ public:
   evaluate_add(VectorType & dst, VectorType const & src) const;
 
   /*
+   * Continuous elements: dst += A src with all rows and columns of the Dirichlet-constrained
+   * degrees of freedom (hanging-node and periodicity constraints applied), i.e. the matrix before
+   * the Dirichlet conditions are imposed. Cell integrals only (adjoint of Dirichlet data maps).
+   */
+  void
+  evaluate_add_unconstrained(VectorType & dst, VectorType const & src) const;
+
+  /*
    * point Jacobi preconditioner (diagonal)
    */
   void
@@ -558,6 +566,12 @@ private:
    */
   void
   cell_loop_full_operator(dealii::MatrixFree<dim, Number> const & matrix_free,
+                          VectorType &                            dst,
+                          VectorType const &                      src,
+                          Range const &                           range) const;
+
+  void
+  cell_loop_unconstrained(dealii::MatrixFree<dim, Number> const & matrix_free,
                           VectorType &                            dst,
                           VectorType const &                      src,
                           Range const &                           range) const;

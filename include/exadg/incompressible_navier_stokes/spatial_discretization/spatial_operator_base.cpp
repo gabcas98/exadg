@@ -32,6 +32,7 @@
 #include <exadg/solvers_and_preconditioners/preconditioners/block_jacobi_preconditioner.h>
 #include <exadg/solvers_and_preconditioners/preconditioners/inverse_mass_preconditioner.h>
 #include <exadg/solvers_and_preconditioners/preconditioners/jacobi_preconditioner.h>
+#include <exadg/solvers_and_preconditioners/preconditioners/preconditioner_direct.h>
 #include <exadg/time_integration/restart.h>
 #include <exadg/utilities/exceptions.h>
 
@@ -391,6 +392,28 @@ SpatialOperatorBase<dim, Number>::initialize_dirichlet_cached_bc()
 
 template<int dim, typename Number>
 void
+SpatialOperatorBase<dim, Number>::initialize_neumann_cached_bc()
+{
+  // initialize data container for NeumannCached boundary conditions
+  if(not(boundary_descriptor->velocity->neumann_cached_bc.empty()))
+  {
+    std::vector<unsigned int> quad_indices;
+    quad_indices.emplace_back(get_quad_index_velocity_standard());
+    quad_indices.emplace_back(get_quad_index_velocity_overintegration());
+    quad_indices.emplace_back(get_quad_index_velocity_nodal_points());
+
+    interface_data_neumann_cached = std::make_shared<ContainerInterfaceData<1, dim, double>>();
+    interface_data_neumann_cached->setup(*matrix_free,
+                                         get_dof_index_velocity(),
+                                         quad_indices,
+                                         boundary_descriptor->velocity->neumann_cached_bc);
+
+    boundary_descriptor->velocity->set_neumann_cached_data(interface_data_neumann_cached);
+  }
+}
+
+template<int dim, typename Number>
+void
 SpatialOperatorBase<dim, Number>::initialize_operators(std::string const & dof_index_temperature)
 {
   // mass operator
@@ -737,6 +760,8 @@ SpatialOperatorBase<dim, Number>::setup(
 
   initialize_dirichlet_cached_bc();
 
+  initialize_neumann_cached_bc();
+
   initialize_operators(dof_index_temperature);
 
   initialize_calculators_for_derived_quantities();
@@ -924,6 +949,13 @@ std::shared_ptr<ContainerInterfaceData<1, dim, double>>
 SpatialOperatorBase<dim, Number>::get_container_interface_data()
 {
   return interface_data_dirichlet_cached;
+}
+
+template<int dim, typename Number>
+std::shared_ptr<ContainerInterfaceData<1, dim, double>>
+SpatialOperatorBase<dim, Number>::get_container_interface_data_neumann() const
+{
+  return interface_data_neumann_cached;
 }
 
 template<int dim, typename Number>
@@ -1298,17 +1330,20 @@ SpatialOperatorBase<dim, Number>::calculate_time_step_cfl(VectorType const & vel
   if(param.spatial_discretization == SpatialDiscretization::HDIV)
     velocity.update_ghost_values();
 
-  return calculate_time_step_cfl_local<dim, Number>(*matrix_free,
-                                                    get_dof_index_velocity(),
-                                                    get_quad_index_velocity_standard(),
-                                                    velocity,
-                                                    param.degree_u,
-                                                    param.cfl_exponent_fe_degree_velocity,
-                                                    param.adaptive_time_stepping_cfl_type,
-                                                    mpi_comm);
+  double const time_step_size =
+    calculate_time_step_cfl_local<dim, Number>(*matrix_free,
+                                               get_dof_index_velocity(),
+                                               get_quad_index_velocity_standard(),
+                                               velocity,
+                                               param.degree_u,
+                                               param.cfl_exponent_fe_degree_velocity,
+                                               param.adaptive_time_stepping_cfl_type,
+                                               mpi_comm);
 
   if(param.spatial_discretization == SpatialDiscretization::HDIV)
     velocity.zero_out_ghost_values();
+
+  return time_step_size;
 }
 
 template<int dim, typename Number>
@@ -1317,6 +1352,10 @@ SpatialOperatorBase<dim, Number>::calculate_cfl_from_time_step(VectorType &     
                                                                VectorType const & velocity,
                                                                double const time_step_size) const
 {
+  // Need to update ghost values in the case of continuity constraints.
+  if(param.spatial_discretization == SpatialDiscretization::HDIV)
+    velocity.update_ghost_values();
+
   calculate_cfl<dim, Number>(cfl,
                              *grid->triangulation,
                              *matrix_free,
@@ -1326,6 +1365,9 @@ SpatialOperatorBase<dim, Number>::calculate_cfl_from_time_step(VectorType &     
                              time_step_size,
                              param.degree_u,
                              param.cfl_exponent_fe_degree_velocity);
+
+  if(param.spatial_discretization == SpatialDiscretization::HDIV)
+    velocity.zero_out_ghost_values();
 }
 
 template<int dim, typename Number>
@@ -1911,6 +1953,11 @@ SpatialOperatorBase<dim, Number>::setup_projection_solver()
       preconditioner_projection =
         std::make_shared<BlockJacobiPreconditioner<ProjOperator>>(*projection_operator, false);
     }
+    else if(param.preconditioner_projection == PreconditionerProjection::Direct)
+    {
+      preconditioner_projection =
+        std::make_shared<PreconditionerDirect<ProjOperator, Number>>(*projection_operator, false);
+    }
     else if(param.preconditioner_projection == PreconditionerProjection::Multigrid)
     {
       typedef MultigridPreconditionerProjection<dim, Number> Multigrid;
@@ -2040,14 +2087,31 @@ SpatialOperatorBase<dim, Number>::local_interpolate_stress_bc_boundary_face(
     BoundaryTypeU const boundary_type =
       this->boundary_descriptor->velocity->get_boundary_type(boundary_id);
 
-    // a Dirichlet boundary for the fluid is a stress boundary for the structure
-    if(boundary_type == BoundaryTypeU::DirichletCached)
+    // a Dirichlet boundary for the fluid is a stress boundary for the structure (the same holds
+    // for a NeumannCached boundary used by traction-controlled coupling schemes)
+    if(boundary_type == BoundaryTypeU::DirichletCached or
+       this->boundary_descriptor->velocity->is_neumann_cached(boundary_id))
     {
+      // Flux: penalty terms of the numerical fluxes through which the weakly imposed interface
+      // velocity g acts on the fluid momentum (DirichletCached boundaries only)
+      bool const flux = interface_traction_flux and boundary_type == BoundaryTypeU::DirichletCached;
+
       integrator_u.reinit(face);
-      integrator_u.gather_evaluate(*velocity_ptr, dealii::EvaluationFlags::gradients);
+      integrator_u.gather_evaluate(*velocity_ptr,
+                                   flux ? (dealii::EvaluationFlags::values |
+                                           dealii::EvaluationFlags::gradients) :
+                                          dealii::EvaluationFlags::gradients);
 
       integrator_p.reinit(face);
       integrator_p.gather_evaluate(*pressure_ptr, dealii::EvaluationFlags::values);
+
+      bool const continuity_penalty = flux and use_continuity_penalty_in_traction();
+      if(flux)
+      {
+        viscous_kernel->reinit_boundary_face(integrator_u, dof_index_u);
+        if(continuity_penalty)
+          conti_penalty_kernel->reinit_boundary_face(integrator_u);
+      }
 
       for(unsigned int q = 0; q < integrator_u.n_q_points; ++q)
       {
@@ -2069,6 +2133,17 @@ SpatialOperatorBase<dim, Number>::local_interpolate_stress_bc_boundary_face(
         // -> multiply by density to get true traction in N/m^2.
         vector traction =
           param.density * (viscosity * (grad_u + transpose(grad_u)) * normal - p * normal);
+
+        if(flux)
+          traction +=
+            param.density *
+            interface_penalty_flux(
+              integrator_u.get_value(q),
+              FunctionEvaluator<1, dim, Number>::value(
+                *boundary_descriptor->velocity->get_dirichlet_cached_data(), face, q, quad_index),
+              normal,
+              viscosity,
+              continuity_penalty);
 
         integrator_u.submit_dof_value(traction, index);
       }

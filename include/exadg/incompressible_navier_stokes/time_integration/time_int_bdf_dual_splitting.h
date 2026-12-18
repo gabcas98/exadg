@@ -78,6 +78,24 @@ public:
 
 private:
   void
+  checkpoint_solution(BinaryCheckpoint & archive) final
+  {
+    archive.vectors(velocity, velocity_np, "fluid velocity");
+    archive.vector(velocity_np, "fluid velocity np");
+    archive.vectors(pressure, pressure_np, "fluid pressure");
+    archive.vector(pressure_np, "fluid pressure np");
+    archive.vectors(velocity_dbc, velocity_dbc_np, "fluid Dirichlet velocity");
+    archive.vector(velocity_dbc_np, "fluid Dirichlet velocity np");
+    archive.vector(pressure_last_iter, "fluid pressure last iteration", pressure_np);
+    archive.vector(velocity_projection_last_iter,
+                   "fluid projection velocity last iteration",
+                   velocity_np);
+    archive.vector(velocity_viscous_last_iter,
+                   "fluid viscous velocity last iteration",
+                   velocity_np);
+  }
+
+  void
   allocate_vectors() final;
 
   void

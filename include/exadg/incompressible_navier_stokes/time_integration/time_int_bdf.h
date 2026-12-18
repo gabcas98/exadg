@@ -93,6 +93,19 @@ public:
   void
   ale_update();
 
+  /*
+   * Partitioned iterations (use_extrapolation = false) use the last iterate as initial guess and,
+   * by default, also to compute the penalty parameters of the divergence and continuity penalty
+   * terms. If set to true, the penalty parameters are always computed from the extrapolated
+   * velocity, such that the result of a step depends only on the boundary data and not on the
+   * history of the partitioned iteration (required by secant methods acting on the step).
+   */
+  void
+  set_penalty_velocity_from_extrapolation(bool const flag)
+  {
+    penalty_velocity_from_extrapolation = flag;
+  }
+
   void
   advance_one_timestep_partitioned_solve(bool const use_extrapolation,
                                          bool const update_velocity,
@@ -104,7 +117,32 @@ public:
   bool
   print_solver_info() const final;
 
+  /*
+   * Checkpoint (see BinaryCheckpoint): time, time step sizes, grid coordinates of the ALE
+   * formulation, convective terms and the solution vectors of the derived class.
+   */
+  void
+  checkpoint(BinaryCheckpoint & archive) final
+  {
+    TimeIntBDFBase::checkpoint(archive);
+    archive.vectors(vec_convective_term, convective_term_np, "fluid convective terms");
+    archive.vector(convective_term_np, "fluid convective term np");
+    archive.vectors(vec_grid_coordinates, grid_coordinates_np, "fluid grid coordinates");
+    archive.vector(grid_coordinates_np, "fluid grid coordinates np");
+    archive.vector(grid_velocity, "fluid grid velocity");
+    checkpoint_solution(archive);
+  }
+
 protected:
+  virtual void
+  checkpoint_solution(BinaryCheckpoint & archive)
+  {
+    (void)archive;
+    AssertThrow(false,
+                dealii::ExcMessage("Checkpoint not implemented for this incompressible "
+                                   "Navier-Stokes solver."));
+  }
+
   void
   allocate_vectors() override;
 
@@ -151,6 +189,7 @@ protected:
   // required for strongly-coupled partitioned iteration
   bool use_extrapolation;
   bool store_solution;
+  bool penalty_velocity_from_extrapolation = false;
   bool update_velocity;
   bool update_pressure;
 

@@ -60,6 +60,36 @@ public:
   virtual void
   update_preconditioner(bool const update_preconditioner) const = 0;
 
+  /*
+   * Runtime scaling of the tolerances (abs_tol and rel_tol are multiplied by this factor, the
+   * relative tolerance is capped at 0.5). Used, e.g., by coupling schemes that solve the single
+   * fields inexactly as long as the coupling residual is large. Default 1.
+   */
+  void
+  set_tolerance_factor(double const factor) const
+  {
+    tolerance_factor = factor;
+  }
+
+  /*
+   * Runtime absolute tolerance (> 0: the solve stops when the residual is below this value, the
+   * relative tolerance is ignored; 0: tolerances as specified). Used, e.g., by coupling schemes
+   * that start from an accurate initial guess and need the accuracy of a solve from the standard
+   * initial guess, not a reduction of the (small) initial residual.
+   */
+  void
+  set_absolute_tolerance(double const tolerance) const
+  {
+    absolute_tolerance = tolerance;
+  }
+
+  // norm of the initial residual of the last solve
+  double
+  get_last_initial_residual() const
+  {
+    return last_initial_residual;
+  }
+
   template<typename Control>
   void
   do_compute_performance_metrics(Control const & solver_control) const
@@ -91,6 +121,10 @@ public:
   mutable double       n_10; // number of iterations needed to reduce the residual by 1e10
 
 protected:
+  mutable double tolerance_factor      = 1.0;
+  mutable double absolute_tolerance    = 0.0;
+  mutable double last_initial_residual = 0.0;
+
   std::shared_ptr<TimerTree> timer_tree;
 };
 
@@ -138,9 +172,14 @@ public:
   {
     dealii::Timer timer;
 
-    dealii::ReductionControl solver_control(solver_data.max_iter,
-                                            solver_data.abs_tol,
-                                            solver_data.rel_tol);
+    dealii::ReductionControl solver_control(
+      solver_data.max_iter,
+      this->absolute_tolerance > 0.0 ? std::max(solver_data.abs_tol, this->absolute_tolerance) :
+                                       solver_data.abs_tol,
+      this->absolute_tolerance > 0.0 ?
+        0.0 :
+        std::max(solver_data.rel_tol,
+                 std::min(1.e-2, solver_data.rel_tol * this->tolerance_factor)));
 
     dealii::SolverSelector<VectorType> solver(solver_name, solver_control);
 
@@ -209,6 +248,8 @@ public:
 
     AssertThrow(std::isfinite(solver_control.last_value()),
                 dealii::ExcMessage("Last iteration step contained NaN or Inf values."));
+
+    this->last_initial_residual = solver_control.initial_value();
 
     if(compute_performance_metrics)
     {

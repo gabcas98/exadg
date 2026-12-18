@@ -36,6 +36,7 @@
 #include <deal.II/base/timer.h>
 
 // ExaDG
+#include <exadg/time_integration/binary_checkpoint.h>
 #include <exadg/time_integration/restart.h>
 #include <exadg/time_integration/restart_data.h>
 #include <exadg/utilities/numbers.h>
@@ -213,6 +214,18 @@ protected:
    */
   void
   read_restart();
+
+  /*
+   * Checkpoint of the state of the time integrator in raw binary form (see BinaryCheckpoint):
+   * the same function writes and reads. Valid for the same discretization and number of
+   * processes only. Derived classes add their vectors and call the function of the base class.
+   */
+  virtual void
+  checkpoint(BinaryCheckpoint & archive)
+  {
+    archive.scalar(time, "time");
+    archive.scalar(time_step_number, "time step number");
+  }
 
   /*
    * Output solver information before solving the time step.

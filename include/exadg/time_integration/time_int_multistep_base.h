@@ -90,6 +90,13 @@ public:
   double
   get_previous_time(int const i /* t_{n-i} */) const;
 
+  void
+  checkpoint(BinaryCheckpoint & archive) override
+  {
+    TimeIntBase::checkpoint(archive);
+    archive.scalars(time_steps, "time step sizes");
+  }
+
 protected:
   /*
    * Get current order of time integrator
